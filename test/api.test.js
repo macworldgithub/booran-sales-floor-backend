@@ -2997,6 +2997,22 @@ test('approved loss clears next_action, follow-up fields, completes tasks and ca
 });
 
 
+test('weekly and monthly Pulse exports use the selected period and enforce location and manager scope',async t=>{
+ const {records,user,baseUrl,token}=await api(t),at='2026-01-05T01:00:00Z';
+ Object.assign(records.leads[0],{created_at:at,owner_id:String(user._id)});records.leads[2].created_at=at;
+ const videoId=new ObjectId(),lead=records.leads[0];
+ records.message_media=[{_id:videoId,lead_id:String(lead._id),dealership_name:lead.dealership_name,created_at:at,status:'ready',content_type:'video/mp4',user_id:String(user._id)}];
+ records.customer_messages=[{_id:new ObjectId(),lead_id:String(lead._id),dealership_name:lead.dealership_name,created_at:'2026-01-08T01:00:00Z',status:'sent',user_id:String(user._id),attachments:[{id:String(videoId),content_type:'video/mp4'}]}];
+ records.media_events=[{media_id:String(videoId),event:'view',created_at:'2026-01-09T01:00:00Z'}];
+ const get=async query=>{const res=await fetch(baseUrl+'/daily-traffic/pdf?format=html&'+query,{headers:{cookie:`booran_session=${token}`}});return {status:res.status,html:await res.text()};};
+ let res=await get('period=week&date=2026-01-07&rooftop=BYD%20South%20Morang');assert.equal(res.status,200,res.html);
+ assert.match(res.html,/Weekly New Enquiry KPI Tracking/);assert.match(res.html,/5 Jan 2026 - 11 Jan 2026/);assert.doesNotMatch(res.html,/Carol|Cheltenham|South Morang Hyundai/);assert.match(res.html,/100% coverage/);assert.match(res.html,/100% play rate/);
+ res=await get('period=month&date=2026-01-07&rooftop=BYD%20South%20Morang');assert.equal(res.status,200);assert.match(res.html,/1 Jan 2026 - 31 Jan 2026/);
+ assert.equal((await get('period=week&date=2026-01-07&rooftop=Booran%20Cheltenham')).status,403);
+ assert.equal((await get('period=year&date=2026-01-07')).status,400);assert.equal((await get('period=week&date=2026-02-31')).status,400);
+ user.role='sales_consultant';assert.equal((await get('period=week&date=2026-01-07')).status,403);assert.equal((await get('period=month&date=2026-01-07')).status,403);
+});
+
 test('daily traffic summary and missing-action drills share unique workday coverage and exact scoped priority counts',async t=>{
  const {request,records,user}=await api(t),{dayKey}=require('../lib/followup-policy'),date=dayKey(),at=new Date(Date.now()-60000).toISOString();
  const lead=records.leads[0];Object.assign(lead,{owner_id:String(user._id),created_at:at,diary_entries:[{date:at,author_id:String(user._id),note:'Spoke with customer'}]});
