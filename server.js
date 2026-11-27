@@ -321,6 +321,7 @@ router.post('/leads', async (req, res) => {
       newLead.owner_name = req.user.name;
     }
     if (!canAccessSite(req.user, newLead.dealership_name)) return res.status(403).json({ success: false, error: 'This dealership is unavailable.' });
+    if (newLead.status === 'sold') await require('./lib/sale-readiness').requireSaleReady(newLead, await getFlwupDb());
     const result = await createUniqueLead(await getFlwupDb(), newLead, req.user);
     if (result.duplicate) throw duplicateError(result, req.user);
     res.status(201).json({ success: true, data: serializeLead(result.lead) });
@@ -355,6 +356,10 @@ router.patch('/leads/:id', async (req, res) => {
     const { soldLeadCleanupFields, completeSoldLeadWork } = require('./lib/followup-policy');
     if (req.body.status && req.body.status !== existingLead.status) {
       if (req.body.status === 'sold') {
+        const { requireSaleReady, saleSnapshot } = require('./lib/sale-readiness');
+        const checkedDetails = saleSnapshot(existingLead);
+        await requireSaleReady({ ...existingLead, ...updateDoc.$set }, await getFlwupDb());
+        query = { ...query, ...checkedDetails };
         updateDoc.$set.sold_at = updateDoc.$set.sold_at || updateDoc.$set.last_activity_at;
         Object.assign(updateDoc.$set, soldLeadCleanupFields(existingLead, req.user, updateDoc.$set.last_activity_at, 'Cleared automatically — deal marked Sold'));
         if (existingLead.loss_review?.status === 'pending') {
@@ -406,7 +411,7 @@ router.patch('/leads/:id', async (req, res) => {
       if (outcome.duplicate) throw duplicateError(outcome, req.user);
       result = outcome.lead;
     } else result = await db.collection('leads').findOneAndUpdate(query, updateDoc, { returnDocument: 'after' });
-    if (!result) return res.status(404).json({ success: false, error: 'Lead not found.' });
+    if (!result) return res.status(req.body.status === 'sold' ? 409 : 404).json({ success: false, error: req.body.status === 'sold' ? 'Customer details or assignment changed. Refresh before marking Sold.' : 'Lead not found.' });
     if (req.body.status === 'sold' && req.body.status !== existingLead.status) {
       await completeSoldLeadWork(db, result, 'Marked Sold', updateDoc.$set.last_activity_at);
     }

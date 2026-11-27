@@ -104,9 +104,34 @@ test('DP sales imports reconcile by source reference, reject cross-site batches 
   assert.equal((await request('/dp/dashboard?rooftop=BYD%20South%20Morang')).body.data.sales.units,0);
 });
 
+test('Sold prerequisites block incomplete and unassigned customers across individual, bulk and deal completion paths',async t=>{
+ const {request,records,user,hooks}=await api(t),lead=records.leads[0],id=String(lead._id),site=lead.dealership_name;
+ const valid={owner_id:String(user._id),customer_name:'Valid Buyer',customer_phone:'+61412345678',customer_email:'valid@example.test'};
+ const patch=body=>request('/leads/'+id,{method:'PATCH',body:JSON.stringify(body)});
+ Object.assign(lead,valid);lead.next_action={title:'Follow up',status:'open'};
+ records.sales_tasks=[{_id:new ObjectId(),lead_id:id,dealership:site,status:'open'}];
+ for(const [field,value,label] of [['owner_id',null,'assigned salesperson'],['customer_name','Anonymous Prospect','valid customer name'],['customer_phone','123','valid phone number'],['customer_email','','valid email address']]){
+  Object.assign(lead,valid,{[field]:value});const response=await patch({status:'sold'});
+  assert.equal(response.status,409,response.body.error);assert.ok(response.body.error.includes(label));assert.equal(lead.status,'new_lead');assert.equal(records.sales_tasks[0].status,'open');assert.equal(lead.next_action.status,'open');assert.equal(lead.sold_at,undefined);assert.equal(lead.stage_history,undefined);
+ }
+ Object.assign(lead,valid,{owner_id:String(new ObjectId())});assert.equal((await patch({status:'sold'})).status,409);
+ Object.assign(lead,valid);user.active=false;assert.equal((await patch({status:'sold'})).status,401);user.active=true;
+ const unavailable={_id:new ObjectId(),name:'Retired Rep',role:'sales_consultant',active:false,site};records.users.push(unavailable);lead.owner_id=String(unavailable._id);assert.equal((await patch({status:'sold'})).status,409);
+ Object.assign(lead,valid);const incomplete={...lead,_id:new ObjectId(),customer_name:'Incomplete Buyer',customer_email:'',owner_id:null};records.leads.push(incomplete);
+ let result=await request('/leads/bulk-status',{method:'POST',body:JSON.stringify({leadIds:[id,String(incomplete._id)],status:'sold'})});
+ assert.equal(result.status,200);assert.deepEqual(result.body.data.updated,[id]);assert.equal(result.body.data.errors.length,1);assert.equal(incomplete.status,'new_lead');assert.equal(lead.status,'sold');
+ lead.status='following_up';lead.customer_email='';const deal={_id:new ObjectId(),lead_id:id,dealership:site,status:'registered',owner_id:String(user._id),stockNumber:'S1',stock_key:String(records.vehicles[0]._id)};records.deals=[deal];
+ result=await request(`/deals/${deal._id}/status`,{method:'PATCH',body:'{"status":"completed"}'});assert.equal(result.status,409,result.body.error);assert.equal(deal.status,'registered');assert.equal(deal.completed_at,undefined);assert.equal(lead.status,'following_up');assert.equal(records.vehicles[0].status,'In Stock');
+ // A valid simultaneous contact correction is checked together with the requested sale.
+ result=await patch({status:'sold',customer_email:valid.customer_email});assert.equal(result.status,200,result.body.error);assert.equal(result.body.data.sale_readiness.ready,true);
+ lead.status='following_up';Object.assign(lead,valid);hooks.beforeRead=async name=>{if(name==='users')lead.customer_email='';};
+ result=await patch({status:'sold'});assert.equal(result.status,409);assert.match(result.body.error,/changed/);assert.equal(lead.status,'following_up');delete hooks.beforeRead;
+ const before=records.leads.length;result=await request('/leads',{method:'POST',body:JSON.stringify({name:'New Buyer',dealership_name:site,status:'sold',phone:'0412345999'})});assert.equal(result.status,409);assert.equal(records.leads.length,before);
+});
+
 test('direct Sold changes on older prospects appear in daily Sold counts and the matching drilldown', async t => {
   const { request, records, user } = await api(t), lead = records.leads[0];
-  Object.assign(lead, { owner_id: String(user._id), created_at: '2020-01-01T00:00:00Z' });
+  Object.assign(lead, { owner_id: String(user._id), customer_phone:'+61412345678',customer_email:'buyer@example.test',created_at: '2020-01-01T00:00:00Z' });
   const updated = await request(`/leads/${lead._id}`, { method: 'PATCH', body: JSON.stringify({ status: 'sold' }) });
   assert.equal(updated.status, 200, updated.body.error); assert.ok(lead.sold_at);
   const summary = await request('/daily-traffic'); assert.equal(summary.status, 200, summary.body.error);
@@ -3067,13 +3092,14 @@ test('daily traffic invalidates cached allocation state after an authorized assi
  const data=(await request('/daily-traffic')).body.data;assert.equal(data.priorities.unassigned,0);assert.equal(data.members.find(row=>row.id===String(user._id)).newCustomers,1);
 });
 
-test('managers can correct sold dates, configure lost SMS and source filters, approve loss directly, and bulk-close unassigned leads', async t => {
+test('managers can correct sold dates, configure lost SMS and source filters, approve loss directly, and bulk-close eligible leads', async t => {
   const { request, records, user } = await api(t);
   const lead = records.leads[0];
   const site = lead.dealership_name;
   user.site = site;
 
   // 1. Mark sold & correct sale/delivery date + deal number
+  Object.assign(lead,{owner_id:String(user._id),customer_phone:'+61412345678',customer_email:'buyer@example.test'});
   const markSold = await request(`/leads/${lead._id}`, { method: 'PATCH', body: JSON.stringify({ status: 'sold' }) });
   assert.equal(markSold.status, 200, markSold.body.error);
   const corrected = await request(`/leads/${lead._id}`, {
@@ -3123,10 +3149,11 @@ test('managers can correct sold dates, configure lost SMS and source filters, ap
   assert.equal(approveNow.body.data.status, 'lost');
   assert.equal(approveNow.body.finalSms.reason, 'disabled_by_manager');
 
-  // 4. Bulk unassigned cleanup endpoint
+  // 4. Bulk cleanup requires assignment and complete customer details for Sold.
   const third = records.leads[2];
   third.dealership_name = site;
   third.status = 'new_lead';
+  Object.assign(third,{owner_id:String(user._id),customer_phone:'+61487654321',customer_email:'other@example.test'});
   const bulk = await request('/leads/bulk-status', {
     method: 'POST',
     body: JSON.stringify({ leadIds: [String(third._id)], status: 'sold', soldAt: '2026-10-30', reason: 'Historical cleanup' }),
@@ -3186,6 +3213,7 @@ test('sold transitions supersede pending loss reviews and exclude sold leads fro
 
   // 2. PATCH /leads/:id setting status='sold' auto-clears pending loss_review
   const second = records.leads[1];
+  Object.assign(second,{customer_phone:'+61412345678',customer_email:'buyer@example.test'});
   Object.assign(second, {
     dealership_name: site,
     status: 'following_up',
@@ -3203,6 +3231,7 @@ test('sold transitions supersede pending loss reviews and exclude sold leads fro
 
   // 3. Completing a deal (PATCH /deals/:id/status) auto-clears pending loss_review
   const third = records.leads[2];
+  Object.assign(third,{customer_phone:'+61487654321',customer_email:'other@example.test'});
   Object.assign(third, {
     dealership_name: site,
     status: 'following_up',
@@ -3210,13 +3239,14 @@ test('sold transitions supersede pending loss reviews and exclude sold leads fro
     owner_name: user.name,
     loss_review: { id: 'pending-loss-3', status: 'pending', reason: 'Deal pending', requested_by: String(user._id), requested_name: user.name, requested_at: new Date().toISOString() },
   });
-  const deal = { _id: new ObjectId(), dealership: site, lead_id: String(third._id), status: 'registered', owner_id: String(user._id), owner_name: user.name };
+  const deal = { _id: new ObjectId(), dealership: site, lead_id: String(third._id), status: 'registered', owner_id: null };
   records.deals.push(deal);
   const completeDeal = await request(`/deals/${deal._id}/status`, {
     method: 'PATCH',
     body: JSON.stringify({ status: 'completed' }),
   });
   assert.equal(completeDeal.status, 200, completeDeal.body.error);
+  assert.equal(completeDeal.body.data.owner_id,String(user._id));
   assert.equal(third.status, 'sold');
   assert.equal(third.loss_review.status, 'cancelled');
 
