@@ -127,6 +127,8 @@ test('Sold prerequisites block incomplete and unassigned customers across indivi
  lead.status='following_up';Object.assign(lead,valid);hooks.beforeRead=async name=>{if(name==='users')lead.customer_email='';};
  result=await patch({status:'sold'});assert.equal(result.status,409);assert.match(result.body.error,/changed/);assert.equal(lead.status,'following_up');delete hooks.beforeRead;
  const before=records.leads.length;result=await request('/leads',{method:'POST',body:JSON.stringify({name:'New Buyer',dealership_name:site,status:'sold',phone:'0412345999'})});assert.equal(result.status,409);assert.equal(records.leads.length,before);
+ result=await request('/leads',{method:'POST',body:JSON.stringify({name:'New Buyer',dealership_name:site,status:'sold',phone:'0412345999',email:'new@example.test',sold_mark:{name:'Untrusted Input'}})});
+ assert.equal(result.status,201,result.body.error);assert.deepEqual(result.body.data.sold_mark,{user_id:String(user._id),name:user.name,at:result.body.data.sold_at});
 });
 
 test('direct Sold changes on older prospects appear in daily Sold counts and the matching drilldown', async t => {
@@ -1779,13 +1781,27 @@ test('notification pagination, rooftop filtering and mark-all-read affect only t
   const make = (i, lead) => ({ _id: 'inbound:' + String(i).padStart(64, '0'), lead_id: String(lead._id), dealership_name: lead.dealership_name, direction: 'inbound', event_type: 'inbound', body: 'Reply ' + i, created_at: '2026-11-12T01:00:00Z' });
   records.customer_messages = Array.from({ length: 25 }, (_, i) => make(i, records.leads[0]));
   records.customer_messages.push(make(25, records.leads[1]), make(26, records.leads[2]));
+  const managerNote = (i, lead) => ({ _id: String(i).padStart(64, '0'), lead_id: String(lead._id), dealership: lead.dealership_name, owner_id: String(user._id), kind: 'manager_note' });
+  records.sales_alerts = [...Array.from({ length: 12 }, (_, i) => managerNote(i, records.leads[0])), managerNote(12, records.leads[1]), managerNote(13, records.leads[2])];
+  records.sales_alerts[0].read_by = ['other-account'];
+  records.sales_alerts.push({ ...managerNote(14, records.leads[0]), kind: 'service_trade_opportunity' }, { ...managerNote(15, records.leads[0]), kind: 'high_buyer' });
   let result = await request('/notifications'); assert.equal(result.body.data.unreadCount, 26); assert.equal(result.body.data.items.length, 20);
   assert.equal((await request('/notifications?page=2')).body.data.items.length, 6);
   assert.equal((await request('/notifications?rooftop=South%20Morang%20Kia')).body.data.unreadCount, 1);
   await request('/notifications/read-all?rooftop=BYD%20South%20Morang', { method: 'POST', body: '{}' });
+  assert.deepEqual(records.sales_alerts[0].read_by, ['other-account'], 'the SMS-only control leaves manager notes unread');
   assert.equal((await request('/notifications')).body.data.unreadCount, 1);
   assert.ok(records.customer_messages.slice(0, 25).every(row => row.notification_read_by.includes(String(user._id))));
   assert.equal(records.customer_messages[25].notification_read_by, undefined); assert.equal(records.customer_messages[26].notification_read_by, undefined);
+  const marked = await request('/notifications/read-all?rooftop=BYD%20South%20Morang', { method: 'POST', body: '{"includeAlerts":true}' });
+  assert.equal(marked.status, 200, marked.body.error);
+  assert.ok(records.sales_alerts.slice(0, 12).every(row => row.read_by.includes(String(user._id))));
+  assert.deepEqual(records.sales_alerts[0].read_by, ['other-account', String(user._id)]);
+  assert.equal(records.sales_alerts[12].read_by, undefined);
+  assert.equal(records.sales_alerts[13].read_by, undefined);
+  assert.deepEqual(records.sales_alerts[14].read_by, [String(user._id)]);
+  assert.equal(records.sales_alerts[15].read_by, undefined, 'alerts outside this notification centre keep their read state');
+  assert.equal((await request('/lead-alerts?kind=manager_note&unread=true')).body.pagination.total, 1);
   assert.equal((await request('/notifications/inbound:bad/read', { method: 'PATCH', body: '{}' })).status, 404);
 });
 
@@ -3102,6 +3118,8 @@ test('managers can correct sold dates, configure lost SMS and source filters, ap
   Object.assign(lead,{owner_id:String(user._id),customer_phone:'+61412345678',customer_email:'buyer@example.test'});
   const markSold = await request(`/leads/${lead._id}`, { method: 'PATCH', body: JSON.stringify({ status: 'sold' }) });
   assert.equal(markSold.status, 200, markSold.body.error);
+  const soldMark = markSold.body.data.sold_mark;
+  assert.deepEqual(soldMark, { user_id: String(user._id), name: user.name, at: markSold.body.data.sold_at });
   const corrected = await request(`/leads/${lead._id}`, {
     method: 'PATCH',
     body: JSON.stringify({ sold_at: '2026-11-14', delivery_date: '2026-11-21', deal_number: 'SM29263' }),
@@ -3111,6 +3129,8 @@ test('managers can correct sold dates, configure lost SMS and source filters, ap
   assert.equal(corrected.body.data.delivery_date, '2026-11-21T02:00:00.000Z');
   assert.equal(corrected.body.data.deal_number, 'SM29263');
   assert.equal(lead.stage_history.find(e => e.to === 'sold').at, '2026-11-14T02:00:00.000Z');
+  assert.deepEqual(corrected.body.data.sold_mark, soldMark);
+  assert.deepEqual(lead.stage_history.find(e => e.to === 'sold').sold_mark, soldMark);
 
   // Consultants cannot backdate sale dates even on their own lead
   lead.owner_id = String(user._id);
@@ -3162,6 +3182,9 @@ test('managers can correct sold dates, configure lost SMS and source filters, ap
   assert.equal(bulk.body.data.updated.length, 1);
   assert.equal(third.status, 'sold');
   assert.equal(third.sold_at, '2026-10-30T02:00:00.000Z');
+  assert.equal(third.sold_mark.name, user.name);
+  assert.equal(third.sold_mark.at, third.last_activity_at);
+  assert.notEqual(third.sold_mark.at, third.sold_at);
 });
 
 test('sold transitions supersede pending loss reviews and exclude sold leads from manager queues', async (t) => {
@@ -3247,6 +3270,12 @@ test('sold transitions supersede pending loss reviews and exclude sold leads fro
   });
   assert.equal(completeDeal.status, 200, completeDeal.body.error);
   assert.equal(completeDeal.body.data.owner_id,String(user._id));
+  const completionMark = completeDeal.body.data.sold_mark;
+  assert.deepEqual(completionMark, { user_id: String(user._id), name: user.name, at: completeDeal.body.data.completed_at });
+  assert.deepEqual(completeDeal.body.lead.sold_mark, completionMark);
+  const retry = await request(`/deals/${deal._id}/status`, { method: 'PATCH', body: '{"status":"completed"}' });
+  assert.deepEqual(retry.body.data.sold_mark, completionMark);
+  assert.equal(third.stage_history.filter(event => event.to === 'sold').length, 1);
   assert.equal(third.status, 'sold');
   assert.equal(third.loss_review.status, 'cancelled');
 

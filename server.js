@@ -321,7 +321,13 @@ router.post('/leads', async (req, res) => {
       newLead.owner_name = req.user.name;
     }
     if (!canAccessSite(req.user, newLead.dealership_name)) return res.status(403).json({ success: false, error: 'This dealership is unavailable.' });
-    if (newLead.status === 'sold') await require('./lib/sale-readiness').requireSaleReady(newLead, await getFlwupDb());
+    if (newLead.status === 'sold') {
+      const { requireSaleReady, soldMark } = require('./lib/sale-readiness');
+      await requireSaleReady(newLead, await getFlwupDb());
+      newLead.sold_at = newLead.created_at;
+      newLead.sold_mark = soldMark(req.user, newLead.created_at);
+      newLead.stage_history = [{ from: null, to: 'sold', at: newLead.sold_at, by: req.user.id, sold_mark: newLead.sold_mark }];
+    }
     const result = await createUniqueLead(await getFlwupDb(), newLead, req.user);
     if (result.duplicate) throw duplicateError(result, req.user);
     res.status(201).json({ success: true, data: serializeLead(result.lead) });
@@ -356,11 +362,12 @@ router.patch('/leads/:id', async (req, res) => {
     const { soldLeadCleanupFields, completeSoldLeadWork } = require('./lib/followup-policy');
     if (req.body.status && req.body.status !== existingLead.status) {
       if (req.body.status === 'sold') {
-        const { requireSaleReady, saleSnapshot } = require('./lib/sale-readiness');
+        const { requireSaleReady, saleSnapshot, soldMark } = require('./lib/sale-readiness');
         const checkedDetails = saleSnapshot(existingLead);
         await requireSaleReady({ ...existingLead, ...updateDoc.$set }, await getFlwupDb());
         query = { ...query, ...checkedDetails };
         updateDoc.$set.sold_at = updateDoc.$set.sold_at || updateDoc.$set.last_activity_at;
+        updateDoc.$set.sold_mark = soldMark(req.user, updateDoc.$set.last_activity_at);
         Object.assign(updateDoc.$set, soldLeadCleanupFields(existingLead, req.user, updateDoc.$set.last_activity_at, 'Cleared automatically — deal marked Sold'));
         if (existingLead.loss_review?.status === 'pending') {
           const clearedNote = { author_role: req.user.role, kind: 'loss_review', author: req.user.name, author_id: req.user.id, date: updateDoc.$set.last_activity_at, note: 'Loss review cleared automatically — deal marked Sold.' };
@@ -369,9 +376,11 @@ router.patch('/leads/:id', async (req, res) => {
         query = { ...query, status: existingLead.status, ...(existingLead.loss_review?.status === 'pending' ? { 'loss_review.status': 'pending' } : { 'loss_review.status': { $ne: 'pending' } }) };
       } else {
         query = { ...query, status: existingLead.status, 'loss_review.status': { $ne: 'pending' } };
+        if (existingLead.status === 'sold') updateDoc.$unset = { sold_mark: '' };
       }
       updateDoc.$inc = { process_revision: 1 };
       updateDoc.$push.stage_history = { from: existingLead.status, to: req.body.status, at: req.body.status === 'sold' ? updateDoc.$set.sold_at : updateDoc.$set.last_activity_at, by: req.user.id };
+      if (updateDoc.$set.sold_mark) updateDoc.$push.stage_history.sold_mark = updateDoc.$set.sold_mark;
     } else if (Object.hasOwn(updateDoc.$set, 'sold_at') || Object.hasOwn(updateDoc.$set, 'delivery_date') || Object.hasOwn(updateDoc.$set, 'deal_number')) {
       if (!isManager(req.user)) return res.status(403).json({ success: false, error: 'Only managers can update sale or delivery dates.' });
       if (existingLead.status !== 'sold') invalid('Sale and delivery dates can only be updated on sold leads.');
