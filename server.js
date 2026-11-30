@@ -71,7 +71,7 @@ async function database(envKey, lane = 'application') {
   return connections.get(key);
 }
 
-function createApp({ database: resolveDatabase = database, sms = mobileMessage, storage: providedStorage, nexgate, connex } = {}) {
+function createApp({ database: resolveDatabase = database, sms = mobileMessage, storage: providedStorage, nexgate, connex, quotePdf } = {}) {
 const app = express();
 app.use((req,res,next)=>{
   res.on('finish',()=>{if(res.statusCode<300 && !['GET','HEAD','OPTIONS'].includes(req.method)){require('./lib/crm-report').caches.clear();require('./lib/daily-traffic').trafficCache.clear();require('./lib/dp/report').cache.clear();}});
@@ -110,7 +110,9 @@ app.use((req, res, next) => {
   res.set('X-Content-Type-Options', 'nosniff');
   next();
 });
-app.use(express.json({ limit: '100kb' }));
+const usualJson = express.json({ limit: '100kb' });
+const quoteJson = express.json({ limit: '2300kb' });
+app.use((req, res, next) => (req.method === 'POST' && /^\/(?:api\/)?inventory\/vehicles\/[a-f0-9]{24}\/quotes\/?$/i.test(req.path) ? quoteJson : usualJson)(req, res, next));
 app.use((req, res, next) => {
   if (['POST', 'PATCH', 'PUT'].includes(req.method)) {
     if (req.method === 'POST' && req.is('text/csv') && [virtualyardCsvPath, `/api${virtualyardCsvPath}`].includes(req.path)) return next();
@@ -212,6 +214,7 @@ installDailyOversight(router, getFlwupDb);
 installDailyTraffic(router, getFlwupDb);
 installExternalLeads(router, getFlwupDb);
 installSalesWorkflows(router, getFlwupDb, getBooranDb, storage);
+require('./lib/vehicle-quotes').installVehicleQuotes(router, getFlwupDb, getBooranDb, stockDeals, quotePdf);
 installAppraisalCentre(router, getFlwupDb);
 app.locals.tradeIns = createTradeInService(getFlwupDb, { sms });
 installTradeInManagement(router, getFlwupDb, app.locals.tradeIns);

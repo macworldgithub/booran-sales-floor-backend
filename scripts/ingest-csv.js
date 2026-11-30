@@ -307,11 +307,18 @@ async function syncCsvData(options = {}) {
 
         const rawAge = getVal(['age']);
         const age = parseInt(rawAge || '0', 10);
-        const listPrice = parseFloat(getVal(['list price', 'price', 'advertised price']) || '0');
+        const advertised = getVal(['list price', 'price', 'advertised price']);
+        const driveAway = getVal(['drive away price', 'drive-away price', 'driveaway price']);
+        const priceFrom = value => Number(value.replace(/[$,\s]/g, ''));
+        const listPrice = priceFrom(advertised || driveAway || '0');
         const description = getVal(['description']);
         const carline = getVal(['carline', 'model']);
         const rego = getVal(['reg no', 'fa', 'rego', 'plate']);
         const colour = getVal(['colour', 'color']);
+        const vin = getVal(['vin', 'vin no', 'vin number', 'vehicle identification number', 'chassis number']).toUpperCase();
+        const transmission = getVal(['transmission', 'transmission type', 'gearbox']);
+        const fuel = getVal(['fuel', 'fuel type']);
+        const heroPhoto = getVal(['hero photo', 'photo url', 'image url', 'primary image url']);
         const odometer = parseInt(getVal(['odometer', 'odo', 'km']) || '0', 10);
         const loc = getVal(['loc', 'dest loc']);
         const rawStatus = (getVal(['status']) || '').toUpperCase();
@@ -341,7 +348,7 @@ async function syncCsvData(options = {}) {
 
         const vehicleDoc = {
           stockNumber,
-          vin: stockNumber,
+          ...(/^[A-HJ-NPR-Z0-9]{17}$/.test(vin) ? { vin } : {}),
           rooftopId: rooftopInfo.rooftopId,
           rooftopName: rooftopInfo.rooftopName,
           branchCode: rooftopInfo.branchCode,
@@ -354,11 +361,15 @@ async function syncCsvData(options = {}) {
           variant: description,
           description,
           colour,
+          ...(transmission ? { transmission } : {}),
+          ...(fuel ? { fuel } : {}),
+          ...(heroPhoto ? { heroPhoto } : {}),
           odometer,
           category,
           vehicleCost: totalStockCost,
           totalStockCost,
           advertisedPrice: listPrice > 0 ? listPrice : null,
+          driveAway: Boolean(driveAway && listPrice > 0 && priceFrom(driveAway) === listPrice),
           status,
           dateInStock,
           daysInStock: age,
@@ -390,7 +401,7 @@ async function syncCsvData(options = {}) {
     for (let i = 0; i < allVehicles.length; i += batchSize) {
       const batch = allVehicles.slice(i, i + batchSize);
       const existing = new Map((await db.collection('vehicles').find({ stockNumber: { $in: batch.map(row => row.stockNumber) } },
-        { projection: { stockNumber: 1, vehicleCost: 1, totalStockCost: 1, holdingCostBreakdown: 1, costSource: 1 } }).toArray()).map(row => [row.stockNumber, row]));
+        { projection: { stockNumber: 1, vin: 1, vehicleCost: 1, totalStockCost: 1, holdingCostBreakdown: 1, costSource: 1 } }).toArray()).map(row => [row.stockNumber, row]));
       const ops = batch.map((vehicle) => {
         const previous = existing.get(vehicle.stockNumber) || {};
         const setDoc = { ...vehicle };
@@ -400,7 +411,7 @@ async function syncCsvData(options = {}) {
         const calculated = holdingCost({ ...previous, ...setDoc });
         Object.assign(setDoc, { holdingCostPerDay: calculated.holdingCostPerDay, accumulatedHoldingCost: calculated.accumulatedHoldingCost,
           holdingCostBreakdown: calculated.holdingCostBreakdown, ...inventoryAdvisory(calculated) });
-        if (setDoc.recommendedAction !== 'NONE') actionItemsToUpsert.push({ stockNumber: vehicle.stockNumber, vin: vehicle.vin,
+        if (setDoc.recommendedAction !== 'NONE') actionItemsToUpsert.push({ stockNumber: vehicle.stockNumber, vin: vehicle.vin || previous.vin || vehicle.stockNumber,
           rooftopId: vehicle.rooftopId, rooftopName: vehicle.rooftopName, vehicleTitle: [vehicle.year, vehicle.make, vehicle.model].filter(Boolean).join(' '),
           actionType: setDoc.recommendedAction, reason: setDoc.actionReason, impactMetric: `Holding cost: ${setDoc.accumulatedHoldingCost == null ? 'incomplete' : '$' + setDoc.accumulatedHoldingCost.toFixed(2)}`,
           priority: setDoc.recommendedAction === 'WHOLESALE' ? 'high' : 'medium', status: 'open', updatedAt: new Date() });
@@ -412,6 +423,7 @@ async function syncCsvData(options = {}) {
               $set: setDoc,
               $setOnInsert: {
                 createdAt: new Date(),
+                ...(vehicle.vin ? {} : { vin: vehicle.stockNumber }),
               },
             },
             upsert: true,

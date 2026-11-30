@@ -104,6 +104,65 @@ test('DP sales imports reconcile by source reference, reject cross-site batches 
   assert.equal((await request('/dp/dashboard?rooftop=BYD%20South%20Morang')).body.data.sales.units,0);
 });
 
+test('inventory quotes snapshot the advertised price, save private PDFs and follow customer ownership', async t => {
+  const pdfs = [];
+  const { request, records, user, token, baseUrl } = await api(t, { quotePdf: async html => {
+    pdfs.push(html);
+    return Buffer.from('%PDF-1.7\nquote fixture');
+  } });
+  const stock = records.vehicles[0], lead = records.leads[0], site = stock.rooftopName;
+  Object.assign(stock, { advertisedPrice: 86717, year: 2026, make: 'BYD', model: 'Seal', vin: 'LGBF5AE00BR123456', vehicleCost: 72345, daysInStock: 123 });
+  lead.owner_id = String(user._id);
+  records.rooftops = [{ name: site, phone: '03 9000 0000', websiteUrl: 'https://dealer.example.test' }];
+  const path = `/inventory/vehicles/${stock._id}/quotes`;
+  const requestId = '7c202c1d-11d1-4b48-b604-b80663dc91a1';
+  const photo = Buffer.from([255, 216, 1, 255, 217]).toString('base64');
+  const body = { requestId, expectedPriceCents: 8671700, leadId: String(lead._id), notes: 'Quote for <winter> sale.',
+    inclusions: [{ description: 'Registration and CTP', cents: 0 }, { description: 'Mats', cents: 30000 }],
+    trade: { rego: '2EZ9NB', make: 'Toyota', model: 'Kluger', allowanceCents: 2850000 },
+    deposit: { cents: 100000, reference: 'private-receipt-reference', photos: [photo], received: true } };
+  const post = (data, endpoint = path) => request(endpoint, { method: 'POST', body: JSON.stringify(data) });
+  assert.equal((await post({ ...body, expectedPriceCents: 8671799 })).status, 409);
+  assert.equal((await post({ ...body, leadId: String(records.leads[1]._id) })).status, 404);
+  assert.equal((await post({ ...body, vehiclePhotos: ['PHN2Zz4='] })).status, 400);
+  assert.equal((await post({ ...body, deposit: { cents: 10000000 } })).status, 400);
+  assert.equal((await post(body, `/inventory/vehicles/${records.vehicles[2]._id}/quotes`)).status, 404);
+  const created = await post(body); assert.equal(created.status, 201, created.body.error);
+  const quote = created.body.data;
+  assert.equal(quote.balanceCents, 5751700); assert.equal(quote.linked, true);
+  assert.equal(records.vehicle_quotes.length, 1); assert.equal(records.vehicle_quotes[0].customer.name, lead.customer_name);
+  assert.match(pdfs[0], /57,517\.00/);
+  assert.equal((pdfs[0].match(/No photo available/g) || []).length, 2);
+  assert.match(pdfs[0], /Quote for &lt;winter&gt; sale/);
+  assert.doesNotMatch(pdfs[0], /private-receipt-reference|72345|72,345|Days in Stock|floorplan|holding cost/i);
+  const getBytes = async (endpoint, auth = token) => fetch(`${baseUrl}${endpoint}`, { headers: { cookie: `booran_session=${auth}` } });
+  const stored = await getBytes(`/quotes/${quote.id}/pdf?download=true`);
+  assert.equal(stored.status, 200); assert.equal(stored.headers.get('content-type'), 'application/pdf');
+  assert.match(stored.headers.get('content-disposition'), /^attachment; filename="Q-/);
+  assert.equal(await stored.text(), '%PDF-1.7\nquote fixture');
+  const receipt = await getBytes(`/quotes/${quote.id}/photos/deposit/0`); assert.equal(receipt.status, 200);
+  assert.equal(Buffer.from(await receipt.arrayBuffer()).toString('base64'), photo);
+  assert.equal((await request(`/leads/${lead._id}/quotes`)).body.data[0].id, quote.id);
+  assert.equal((await request(path)).body.data.length, 0);
+  stock.advertisedPrice = 90000;
+  assert.equal((await post(body)).body.data.id, quote.id, 'retry restores the same quote without charging a changed stock price');
+  assert.equal((await post({ ...body, notes: 'Edited issued quote' })).status, 409);
+  assert.equal(pdfs.length, 1);
+  const rep = { _id: new ObjectId(), name: 'New Sales Consultant', role: 'sales_consultant', site, email: 'rep@example.test', active: true };
+  const repToken = 'b'.repeat(64); records.users.push(rep);
+  records.sessions.push({ _id: createHash('sha256').update(repToken).digest('hex'), userId: rep._id, expiresAt: new Date(Date.now() + 3600000) });
+  assert.equal((await getBytes(`/quotes/${quote.id}/pdf`, repToken)).status, 404);
+  const assigned = await request(`/leads/${lead._id}/assignment`, { method: 'PATCH', body: JSON.stringify({ assigneeId: String(rep._id), expectedOwnerId: String(user._id) }) });
+  assert.equal(assigned.status, 200, assigned.body.error);
+  assert.equal((await getBytes(`/quotes/${quote.id}/pdf`, repToken)).status, 200);
+  const unlinked = await post({ requestId: '7c202c1d-11d1-4b48-b604-b80663dc91a2', expectedPriceCents: 9000000 });
+  assert.equal(unlinked.status, 201, unlinked.body.error);
+  assert.equal((await request(path)).body.data[0].linked, false);
+  assert.equal((await getBytes(`/quotes/${unlinked.body.data.id}/pdf`, repToken)).status, 404);
+  user.role = 'contractor';
+  assert.equal((await getBytes(`/quotes/${quote.id}/pdf`)).status, 403);
+});
+
 test('Sold prerequisites block incomplete and unassigned customers across individual, bulk and deal completion paths',async t=>{
  const {request,records,user,hooks}=await api(t),lead=records.leads[0],id=String(lead._id),site=lead.dealership_name;
  const valid={owner_id:String(user._id),customer_name:'Valid Buyer',customer_phone:'+61412345678',customer_email:'valid@example.test'};

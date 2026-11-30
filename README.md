@@ -223,3 +223,9 @@ The report follows the Good Showroom enquiry KPI template. New leads are distinc
 ### Sold requirements
 
 Manual Sold transitions require an assigned, active salesperson with access to the dealership, a non-placeholder customer name, a valid Australian phone number (mobile or landline), and a valid email address. This rule applies to individual lead updates, leads created as Sold, bulk Sold updates, and deal completion. Customer responses include sale_readiness so the UI can explain missing requirements. The API revalidates stored details at submission and rejects concurrent changes before committing the sale. Completed deals retain the customer current salesperson. Existing historical sold records and source import history are preserved.
+
+### Inventory vehicle quotes
+
+In the web app, open **Inventory → vehicle → Create Quote**. The builder uses the current advertised price and can use an existing customer, manually entered contact details, or no customer. Issued PDFs and their snapshots are saved to `vehicle_quotes`. Linked quotes appear in **Customer 360 → History** and follow profile merges and reassignments. Quotes created without a link can be reopened under **Show saved stock quotes**. Deposit references and receipt photos are private and excluded from the PDF.
+
+The server uses the existing Chromium and vehicle lookup configuration. The stock feed supplies vehicle details. `QUOTE_PHOTO_ORIGINS` lists the exact HTTPS origins approved for inventory photo downloads. If no usable stock photo is available, the builder accepts an upload and the PDF otherwise displays a placeholder. The quote header uses rooftop contact records with optional overrides in `QUOTE_BRANDING_JSON`, keyed by exact dealership name. Supported settings are `address`, `phone`, `email`, `website`, `abn`, `lmct`, `validDays`, and up to four additional strings in `terms`. Configure a contact method for any rooftop that lacks one.
