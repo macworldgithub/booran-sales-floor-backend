@@ -797,6 +797,7 @@ router.get('/inventory/stats', async (req, res) => {
 
 // ─── APPOINTMENTS & SHOWROOM TIMELINE ────────────────────────────────────────
 
+const { listShowroomBookings, saveShowroomBooking } = require('./lib/showroom-bookings');
 router.get('/appointments', async (req, res) => {
   try {
     const db = await getFlwupDb(req);
@@ -816,10 +817,7 @@ router.get('/appointments', async (req, res) => {
     if (req.query.type && req.query.type !== 'all') query.type = req.query.type;
     if (req.query.consultant && isManager(req.user)) query.consultantName = req.query.consultant;
     if (req.query.consultantId && isManager(req.user)) query.consultant_id = req.query.consultantId;
-    const [data, total] = await Promise.all([
-      db.collection('appointments').find(query).sort({ when: 1, _id: 1 }).skip(skip).limit(limit).toArray(),
-      db.collection('appointments').countDocuments(query),
-    ]);
+    const { data, total } = await listShowroomBookings(db.collection('appointments'), query, skip, limit);
     res.json({ success: true, data, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } });
   } catch (error) {
     res.status(error.status === 400 ? 400 : 500).json({ success: false, error: error.status === 400 ? error.message : 'Unable to load appointments.' });
@@ -840,10 +838,10 @@ router.post('/appointments', async (req, res) => {
     if (linkedLead && site.toLowerCase() !== linkedLead.dealership_name.toLowerCase()) invalid('The appointment must use the linked lead dealership.');
     const appointment = { ...input, leadId: linkedLead ? String(linkedLead._id) : input.leadId, dealership: site, consultant_id: linkedLead?.owner_id || req.user.id };
     if (req.user.role === 'sales_consultant') appointment.consultantName = req.user.name;
-    const result = await db.collection('appointments').insertOne(appointment);
-    res.status(201).json({ success: true, data: { ...appointment, _id: result.insertedId.toString() } });
+    const { row, created } = await saveShowroomBooking(db.collection('appointments'), appointment);
+    res.status(created ? 201 : 200).json({ success: true, data: { ...row, _id: String(row._id) } });
   } catch (error) {
-    res.status([400, 403].includes(error.status) ? error.status : 500).json({ success: false, error: [400, 403].includes(error.status) ? error.message : 'Unable to save appointment. Please retry.' });
+    res.status([400, 403, 409].includes(error.status) ? error.status : 500).json({ success: false, error: [400, 403, 409].includes(error.status) ? error.message : 'Unable to save appointment. Please retry.' });
   }
 });
 

@@ -1355,6 +1355,7 @@ test('inbox outage preserves saved history, reports warning, and retries without
 });
 const equal = (a, b) => a instanceof ObjectId || b instanceof ObjectId ? String(a) === String(b) : a instanceof Date || b instanceof Date ? +new Date(a) === +new Date(b) : a === b;
 function evaluate(row, value, variables = {}) {
+  if (value === '$$ROOT') return row;
   if (typeof value === 'string' && value.startsWith('$$')) return read(variables, value.slice(2));
   if (typeof value === 'string' && value.startsWith('$')) return read(row, value.slice(1));
   if (Array.isArray(value)) return value.map(item => evaluate(row, item, variables));
@@ -2482,6 +2483,49 @@ test('a calendar day uses Melbourne midnight, including the DST transition', () 
     from: '2026-10-03T14:00:00.000Z', to: '2026-10-04T13:00:00.000Z',
   });
 });
+test('showroom booking retries return the original appointment and a cancellation permits rebooking', async t => {
+  const { request, records } = await api(t);
+  const lead = records.leads[0];
+  const booking = { dealership: lead.dealership_name, leadId: String(lead._id), prospectName: 'Sample Customer',
+    vehicle: 'Hyundai Venue', consultantName: 'Test Consultant', type: 'Test Drive', when: '2026-12-01T03:00:00.000Z', duration: 60 };
+  const post = () => request('/appointments', { method: 'POST', body: JSON.stringify(booking) });
+  const responses = await Promise.all([post(), post(), post()]);
+  assert.deepEqual(responses.map(result => result.status).sort(), [200, 200, 201]);
+  assert.equal(new Set(responses.map(result => result.body.data._id)).size, 1);
+  assert.equal(records.appointments.length, 1);
+  records.appointments[0].status = 'Cancelled';
+  const rebooked = await post();
+  assert.equal(rebooked.status, 201, rebooked.body.error);
+  assert.notEqual(rebooked.body.data._id, responses[0].body.data._id);
+  assert.equal((await post()).body.data._id, rebooked.body.data._id);
+});
+
+test('showroom calendar collapses only exact manual duplicates before paginating', async t => {
+  const { request, records } = await api(t);
+  const canonical = { _id: new ObjectId(), dealership: 'South Morang Hyundai', type: 'Test Drive', status: 'Booked',
+    when: '2026-12-01T03:00:00.000Z', prospectName: 'Sample Customer', consultantName: 'Test Consultant', vehicle: 'Hyundai Venue', duration: 60,
+    createdAt: '2026-11-29T00:00:00.000Z' };
+  records.appointments = [canonical,
+    { ...canonical, _id: new ObjectId(), leadId: '', notes: '', createdAt: '2026-11-30T00:00:00.000Z' },
+    { ...canonical, _id: new ObjectId(), notes: 'Use a different vehicle from used stock' },
+    { ...canonical, _id: new ObjectId(), leadId: String(new ObjectId()) },
+    { ...canonical, _id: new ObjectId(), virtualyard: { id: '1001' } },
+    { ...canonical, _id: new ObjectId(), virtualyard: { id: '1002' } },
+    { ...canonical, _id: new ObjectId(), dealership: 'South Morang Kia' },
+    { ...canonical, _id: new ObjectId(), dealership: 'Booran Cheltenham' },
+  ];
+  const first = await request('/appointments?date=2026-12-01&limit=2');
+  assert.equal(first.status, 200, first.body.error);
+  assert.equal(first.body.pagination.total, 6);
+  assert.equal(first.body.pagination.totalPages, 3);
+  const full = await request('/appointments?date=2026-12-01');
+  const ids = full.body.data.map(row => row._id);
+  assert.ok(ids.includes(String(canonical._id)));
+  assert.ok(!ids.includes(String(records.appointments[1]._id)));
+  assert.ok(!ids.includes(String(records.appointments.at(-1)._id)));
+  assert.deepEqual(full.body.data.filter(row => row.virtualyard).map(row => row.virtualyard.id).sort(), ['1001', '1002']);
+});
+
 test('HTTP appointments validate dates, types, durations and linked dealership', async (t) => {
   const { request, records } = await api(t);
   const booking = { leadId: String(records.leads[0]._id), dealership: 'BYD South Morang', prospectName: 'Alice', when: '2026-10-20T01:30:00.000Z', duration: 45, type: 'Test Drive' };
