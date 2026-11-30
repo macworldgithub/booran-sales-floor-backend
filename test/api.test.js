@@ -3109,7 +3109,17 @@ test('weekly and monthly Pulse exports use the selected period and enforce locat
  const get=async query=>{const res=await fetch(baseUrl+'/daily-traffic/pdf?format=html&'+query,{headers:{cookie:`booran_session=${token}`}});return {status:res.status,html:await res.text()};};
  let res=await get('period=week&date=2026-01-07&rooftop=BYD%20South%20Morang');assert.equal(res.status,200,res.html);
  assert.match(res.html,/Weekly New Enquiry KPI Tracking/);assert.match(res.html,/5 Jan 2026 - 11 Jan 2026/);assert.doesNotMatch(res.html,/Carol|Cheltenham|South Morang Hyundai/);assert.match(res.html,/100% coverage/);assert.match(res.html,/100% play rate/);
+ records.leads.push(
+  {_id:new ObjectId(),dealership_name:lead.dealership_name,createdAt:new Date('2026-01-30T00:00:00Z')},
+  {_id:new ObjectId(),dealership_name:lead.dealership_name,source_created_at:new Date('2026-01-31T12:59:59.999Z')},
+  {_id:new ObjectId(),dealership_name:lead.dealership_name,createdAt:new Date('2026-01-29T00:00:00Z'),source_created_at:'2025-12-28T00:00:00Z'},
+  {_id:new ObjectId(),dealership_name:lead.dealership_name,createdAt:new Date('2026-01-31T13:00:00Z')},
+ );
+ records.message_media[0].created_at='2025-12-31T00:00:00Z';
  res=await get('period=month&date=2026-01-07&rooftop=BYD%20South%20Morang');assert.equal(res.status,200);assert.match(res.html,/1 Jan 2026 - 31 Jan 2026/);
+ assert.match(res.html,/<span>NEW LEADS<\/span><b>3<\/b>/);
+ assert.match(res.html,/<span>VIDEOS SENT<\/span><b>1<\/b><small>0 recorded<\/small>/);
+ assert.match(res.html,/100% play rate/);
  assert.equal((await get('period=week&date=2026-01-07&rooftop=Booran%20Cheltenham')).status,403);
  assert.equal((await get('period=year&date=2026-01-07')).status,400);assert.equal((await get('period=week&date=2026-02-31')).status,400);
  user.role='sales_consultant';assert.equal((await get('period=week&date=2026-01-07')).status,403);assert.equal((await get('period=month&date=2026-01-07')).status,403);
