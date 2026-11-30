@@ -1127,12 +1127,28 @@ test('manager merge transfers missing details, all linked work and notes while r
   const requestId = '11111111-1111-4111-8111-111111111111';
   records.customer_messages = [{ _id: createHash('sha256').update(`${oldId}:${requestId}`).digest('hex'), lead_id: oldId, dealership_name: site,
     status: 'queued', body: 'Hello', phone: '+61412345678', fingerprint: createHash('sha256').update(JSON.stringify(['Hello', []])).digest('hex') }];
-  const result = await request(`/leads/${mainId}/merge`, { method: 'POST', body: JSON.stringify({ duplicateId: oldId }) });
+  const merge = (id = mainId) => request(`/leads/${id}/merge`, { method: 'POST', body: JSON.stringify({ duplicateId: oldId }) });
+  const status = (id = mainId) => request(`/leads/${id}/merge-status?duplicateId=${oldId}`);
+  const pending = await status();
+  assert.equal(pending.status, 200); assert.equal(pending.body.data, null);
+  const result = await merge();
   assert.equal(result.status, 200, result.body.error); assert.equal(result.body.data.email, 'alice@example.com');
   assert.equal(primary.status, 'following_up'); assert.equal(primary.owner_id, String(user._id)); assert.equal(secondary.merged_into, mainId);
   assert.ok(primary.diary_entries.some(row => row.note === 'Primary note'));
   assert.ok(primary.diary_entries.some(row => row.note === 'Secondary note'));
   assert.ok(primary.diary_entries.some(row => row.note === 'Secondary description'));
+  const confirmed = await status();
+  assert.equal(confirmed.status, 200); assert.deepEqual(confirmed.body.data, result.body.data);
+  const repeated = await merge();
+  assert.equal(repeated.status, 200); assert.deepEqual(repeated.body.data, result.body.data);
+  assert.equal(primary.diary_entries.filter(row => row.note.startsWith('Merged secondary')).length, 1);
+  const other = { _id: new ObjectId(), dealership_name: site, customer_phone: primary.customer_phone };
+  const foreign = { _id: new ObjectId(), dealership_name: 'South Morang Kia' };
+  records.leads.push(other, foreign);
+  assert.equal((await status(other._id)).status, 409);
+  assert.equal((await merge(other._id)).status, 409);
+  assert.equal((await status(foreign._id)).status, 404);
+  records.leads.splice(-2);
   for (const name of ['deals', 'deliveries', 'appraisals', 'sales_alerts', 'sales_tasks', 'customer_messages', 'message_media']) assert.ok(records[name].every(row => row.lead_id === mainId));
   assert.equal(records.sales_tasks[0].assignee_id, String(user._id)); assert.equal(records.sales_tasks[1].assignee_id, 'old-owner');
   assert.equal(records.appointments[0].leadId, mainId);
@@ -1141,7 +1157,8 @@ test('manager merge transfers missing details, all linked work and notes while r
   const retried = await request(`/leads/${mainId}/messages`, { method: 'POST', body: JSON.stringify({ body: 'Hello', media_ids: [], request_id: requestId }) });
   assert.equal(retried.status, 200); assert.equal(sends, 0, 'a merge cannot resend an already recorded SMS attempt');
   user.role = 'sales_consultant';
-  assert.equal((await request(`/leads/${mainId}/merge`, { method: 'POST', body: JSON.stringify({ duplicateId: oldId }) })).status, 403);
+  assert.equal((await status()).status, 403);
+  assert.equal((await merge()).status, 403);
 });
 
 test('inbound New and Used email is authenticated, idempotent, unassigned and queues duplicate phones for manager resolution', async t => {
