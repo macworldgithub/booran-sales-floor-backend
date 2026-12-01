@@ -2453,6 +2453,28 @@ test('HTTP super admin can read all dealerships while global data stays restrict
   assert.equal((await request('/leads')).body.pagination.total, 3);
   assert.equal((await request('/inventory/vehicles/C1')).status, 200);
 });
+
+test('BYD inventory displays and searches saved Virtual Yard plates when the stock record has no plate', async t => {
+  const { request, records } = await api(t);
+  const stock = records.vehicles[0];
+  const site = stock.rooftopName;
+  stock.external = { virtualyard: { site, registration: ' byd123 ' } };
+  records.vehicles.push({ ...stock, _id: new ObjectId(), rooftopName: 'South Morang Kia' });
+
+  const search = await request('/inventory/vehicles?status=all&search=byd123');
+  assert.equal(search.status, 200, search.body.error);
+  assert.deepEqual(search.body.data.map(row => row.rego), ['BYD123']);
+  assert.equal((await request(`/inventory/vehicles/${stock._id}`)).body.data.rego, 'BYD123');
+
+  stock.rego = 'BYD456';
+  assert.equal((await request(`/inventory/vehicles/${stock._id}`)).body.data.rego, 'BYD456');
+  assert.equal((await request('/inventory/vehicles?status=all&search=byd123')).body.pagination.total, 0);
+
+  delete stock.rego;
+  stock.external.virtualyard.registration = 'Not registered';
+  assert.equal((await request(`/inventory/vehicles/${stock._id}`)).body.data.rego, undefined);
+});
+
 test('HTTP lead mutations preserve the same view model and server-authored notes', async (t) => {
   const { request, records } = await api(t);
   const id = records.leads[0]._id;
