@@ -2161,6 +2161,61 @@ test('six-digit staff setup requires a current private link and grants access on
   assert.equal((await post(`/admin/staff/${id}/activation`, { setupCode })).status, 404);
 });
 
+test('DealerSocket DMS uses stored references, scopes sales access and never resubmits an unconfirmed deal', async t => {
+  const calls = [];
+  let complete;
+  let called;
+  const started = new Promise(resolve => { called = resolve; });
+  const { request, records, user } = await api(t, {
+    dealerSocketDms: { configured: () => true, run(action, target) {
+      calls.push({ action, site: target.site, event: target.event, entity: target.entity });
+      if (action === 'check') return Promise.resolve({ status: 'posted', dmsNumber: 'FIXTURE-99' });
+      return new Promise(resolve => { complete = resolve; called(); });
+    } },
+  });
+  const [lead, localLead, outsideLead] = records.leads;
+  lead.source = 'DealerSocket';
+  lead.deal_id = 'DEALERSOCKET-700-11';
+  lead.sms_campaign = { site_id: '700', contact_id: '22' };
+  outsideLead.source = 'DealerSocket';
+  outsideLead.deal_id = 'DEALERSOCKET-701-30';
+  const endpoint = row => `/leads/${row._id}/dealersocket-dms`;
+  const post = (resource, body = {}) => request(resource, { method: 'POST', body: JSON.stringify(body) });
+  assert.equal((await request(endpoint(lead))).body.data.status, 'ready');
+  assert.equal((await post(endpoint(lead))).status, 400);
+  assert.equal((await post(endpoint(localLead), { confirm: true })).status, 400);
+  assert.equal((await post(endpoint(outsideLead), { confirm: true })).status, 404);
+  user.role = 'sales_consultant';
+  assert.equal((await post(endpoint(lead), { confirm: true })).status, 404);
+  lead.owner_id = String(user._id);
+
+  const first = post(endpoint(lead), { confirm: true, site: 999, event: 888, entity: 777 });
+  await started;
+  try {
+    assert.equal((await post(endpoint(lead), { confirm: true })).body.data.status, 'submitting');
+    assert.equal((await post(endpoint(lead) + '/check')).body.data.status, 'submitting');
+  } finally {
+    complete({ status: 'unconfirmed', message: 'Please check the deal.' });
+  }
+  assert.equal((await first).body.data.status, 'unconfirmed');
+  assert.equal((await post(endpoint(lead), { confirm: true })).body.data.status, 'unconfirmed');
+  assert.equal((await post(endpoint(lead) + '/check')).body.data.dmsNumber, 'FIXTURE-99');
+  assert.equal((await post(endpoint(lead), { confirm: true })).body.data.status, 'posted');
+  assert.deepEqual(calls, [{ action: 'push', site: 700, event: 11, entity: 22 }, { action: 'check', site: 700, event: 11, entity: 22 }]);
+});
+
+test('DealerSocket DMS resolves linked leads without selecting between ambiguous or conflicting references', () => {
+  const { dealerSocketOpportunity } = require('../lib/dealersocket-dms');
+  const linked = { source: 'Nextgate', deal_id: 'NEXT-1', source_refs: [
+    { source: 'DealerSocket', deal_id: 'DEALERSOCKET-700-11', site_id: '700', contact_id: '22' },
+  ] };
+  assert.equal(dealerSocketOpportunity(linked).entity, 22);
+  linked.source_refs.push({ source: 'DealerSocket', deal_id: 'DEALERSOCKET-700-12', contact_id: '44' });
+  assert.equal(dealerSocketOpportunity(linked), null);
+  linked.source_refs[1].deal_id = 'DEALERSOCKET-700-11';
+  assert.equal(dealerSocketOpportunity(linked), null);
+});
+
 test('department sessions get dealership-scoped, role-specific deliveries and read-only routes', async t => {
   const { request, records, user } = await api(t);
   const site = 'BYD South Morang';

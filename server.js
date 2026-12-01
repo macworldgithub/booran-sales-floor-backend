@@ -27,6 +27,7 @@ const { installDailyTraffic } = require('./lib/daily-traffic');
 const { installPulse, calendarDay } = require('./lib/pulse');
 const { installCrmReport } = require('./lib/crm-report');
 const { installSalesWorkflows } = require('./lib/sales-workflows');
+const { installDealerSocketDms } = require('./lib/dealersocket-dms');
 const { installAppraisalCentre } = require('./lib/appraisal-centre');
 const { createTradeInService, installTradeInManagement, installPublicTradeIn } = require('./lib/trade-in-opportunities');
 const { installSitePresence } = require('./lib/site-presence');
@@ -71,7 +72,7 @@ async function database(envKey, lane = 'application') {
   return connections.get(key);
 }
 
-function createApp({ database: resolveDatabase = database, sms = mobileMessage, storage: providedStorage, nexgate, connex, quotePdf } = {}) {
+function createApp({ database: resolveDatabase = database, sms = mobileMessage, storage: providedStorage, nexgate, connex, quotePdf, dealerSocketDms } = {}) {
 const app = express();
 app.use((req,res,next)=>{
   res.on('finish',()=>{if(res.statusCode<300 && !['GET','HEAD','OPTIONS'].includes(req.method)){require('./lib/crm-report').caches.clear();require('./lib/daily-traffic').trafficCache.clear();require('./lib/dp/report').cache.clear();}});
@@ -215,6 +216,7 @@ installDailyOversight(router, getFlwupDb);
 installDailyTraffic(router, getFlwupDb);
 installExternalLeads(router, getFlwupDb);
 installSalesWorkflows(router, getFlwupDb, getBooranDb, storage);
+installDealerSocketDms(router, getFlwupDb, dealerSocketDms);
 require('./lib/vehicle-quotes').installVehicleQuotes(router, getFlwupDb, getBooranDb, stockDeals, quotePdf);
 installAppraisalCentre(router, getFlwupDb);
 app.locals.tradeIns = createTradeInService(getFlwupDb, { sms });

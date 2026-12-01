@@ -40,6 +40,9 @@ module.exports = {
       SMS_CAMPAIGN_DB_NAME: process.env.SMS_CAMPAIGN_DB_NAME ?? 'sms_campaign',
       AUTO_SYNC_CSV: 'false',
       WATCH_CSV: 'false',
+      DEALERSOCKET_DMS_ROOT: path.join(root, 'repositories', 'dealear-push'),
+      DEALERSOCKET_DMS_ENV: path.join(shared, 'dealersocket', 'credentials.env'),
+      DEALERSOCKET_DMS_CACHE: path.join(shared, 'dealersocket', 'token.json'),
     }, 35000),
     app('booran-sales-floor', 'web/.next/standalone', 'server.js', {
       PORT: 4101,
