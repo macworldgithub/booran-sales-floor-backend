@@ -163,6 +163,25 @@ test('inventory quotes snapshot the advertised price, save private PDFs and foll
   assert.equal((await getBytes(`/quotes/${quote.id}/pdf`)).status, 403);
 });
 
+test('South Morang Hyundai quotes use the full dealership address when inventory only has the suburb', async t => {
+  let rendered;
+  const { request, records } = await api(t, { quotePdf: async html => {
+    rendered = html;
+    return Buffer.from('%PDF-1.7\nquote fixture');
+  } });
+  const stock = records.vehicles[0];
+  Object.assign(stock, { rooftopName: 'South Morang Hyundai', advertisedPrice: 45000 });
+  records.rooftops = [{ name: stock.rooftopName, location: 'South Morang, VIC' }];
+  const result = await request(`/inventory/vehicles/${stock._id}/quotes`, {
+    method: 'POST',
+    body: JSON.stringify({ requestId: '7c202c1d-11d1-4b48-b604-b80663dc91a3', expectedPriceCents: 4500000 }),
+  });
+  assert.equal(result.status, 201, result.body.error);
+  const address = '2A Oleander Dr, Mill Park VIC 3082, Australia';
+  assert.equal(records.vehicle_quotes[0].brand.address, address);
+  assert.ok(rendered.includes(`<p>${address}</p>`));
+});
+
 test('Sold prerequisites block incomplete and unassigned customers across individual, bulk and deal completion paths',async t=>{
  const {request,records,user,hooks}=await api(t),lead=records.leads[0],id=String(lead._id),site=lead.dealership_name;
  const valid={owner_id:String(user._id),customer_name:'Valid Buyer',customer_phone:'+61412345678',customer_email:'valid@example.test'};
