@@ -3225,6 +3225,38 @@ test('weekly and monthly Pulse exports use the selected period and enforce locat
  user.role='sales_consultant';assert.equal((await get('period=week&date=2026-01-07')).status,403);assert.equal((await get('period=month&date=2026-01-07')).status,403);
 });
 
+test('after-hours Call Connect leads roll into next-day new customers and enter the assignee diary once', async t => {
+  const { request, records } = await api(t);
+  const site = 'South Morang Hyundai';
+  const rep = { _id: new ObjectId(), name: 'Evening assignee', active: true, role: 'sales_consultant', site };
+  records.users.push(rep);
+  const template = { dealership_name: site, status: 'new_lead', source: 'Nextgate', nexgate: { channel: 'Call connect' } };
+  const early = { ...template, _id: new ObjectId(), created_at: '2026-11-20T07:14:59.999Z' };
+  const late = { ...template, _id: new ObjectId(), source_created_at: new Date('2026-11-20T07:15:00.000Z') };
+  const assignedAt = '2026-11-20T10:00:00.000Z';
+  const assigned = { ...template, _id: new ObjectId(), created_at: '2026-11-20T08:00:00.000Z', owner_id: String(rep._id),
+    owner_name: rep.name, assigned_at: new Date(assignedAt),
+    diary_entries: [{ kind: 'assignment', assignee_id: String(rep._id), date: assignedAt }] };
+  records.leads.push(early, late, assigned);
+  const traffic = (path, date) => request(`/daily-traffic${path}?date=${date}&rooftop=${encodeURIComponent(site)}`);
+
+  const evening = await traffic('/customers', '2026-11-20');
+  assert.equal(evening.status, 200, evening.body.error);
+  assert.deepEqual(evening.body.data.map(row => row.id), [String(early._id)]);
+  const tomorrow = await traffic('/customers', '2026-11-21');
+  assert.equal(tomorrow.status, 200, tomorrow.body.error);
+  const customers = new Map(tomorrow.body.data.map(row => [row.id, row]));
+  assert.equal(customers.size, 2);
+  assert.equal(customers.get(String(late._id)).createdToday, true);
+  assert.equal(customers.get(String(late._id)).ownerId, null);
+  assert.equal(customers.get(String(assigned._id)).ownerId, String(rep._id));
+  const diary = await traffic('/diary', '2026-11-21');
+  assert.deepEqual(diary.body.data.map(row => [row.leadId, row.memberId, row.diaryDate]), [[String(assigned._id), String(rep._id), '2026-11-21']]);
+  const queue = await request(`/leads?status=new_lead&assignment=unassigned&rooftop=${encodeURIComponent(site)}`);
+  assert.ok(queue.body.data.some(row => row.id === String(late._id)));
+  assert.equal((await traffic('/customers', '2026-11-22')).body.pagination.total, 0);
+});
+
 test('daily traffic summary and missing-action drills share unique workday coverage and exact scoped priority counts',async t=>{
  const {request,records,user}=await api(t),{dayKey}=require('../lib/followup-policy'),date=dayKey(),at=new Date(Date.now()-60000).toISOString();
  const lead=records.leads[0];Object.assign(lead,{owner_id:String(user._id),created_at:at,diary_entries:[{date:at,author_id:String(user._id),note:'Spoke with customer'}]});

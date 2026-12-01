@@ -14,6 +14,22 @@ function input(){
  messages:[{_id:'m1',lead_id:'a1',user_id:'a',status:'sent',created_at:at,attachments:[{content_type:'video/mp4',id:'v1'}]}],tasks:[],deals:[],appointments:[]};
 }
 
+test('Call Connect rollover starts at 6:15 pm in Melbourne under either UTC offset', () => {
+ const {callConnectRolloverAt}=require('../lib/call-connect-workday');
+ const lead={dealership_name:'South Morang Hyundai',source:'Nextgate',nexgate:{channel:'Call connect'}};
+ for(const [cutoff,midnight] of [
+  ['2026-11-20T07:15:00Z','2026-11-20T13:00:00Z'],
+  ['2026-10-03T08:15:00Z','2026-10-03T14:00:00Z'],
+ ]) {
+  assert.equal(callConnectRolloverAt(lead,Date.parse(cutoff)-1),null);
+  assert.equal(callConnectRolloverAt(lead,Date.parse(cutoff)),Date.parse(midnight));
+  assert.equal(callConnectRolloverAt(lead,Date.parse(midnight)-1),Date.parse(midnight));
+  assert.equal(callConnectRolloverAt(lead,Date.parse(midnight)),null);
+  assert.equal(callConnectRolloverAt({...lead,dealership_name:'South Morang Kia'},Date.parse(cutoff)),null);
+  assert.equal(callConnectRolloverAt({...lead,nexgate:{channel:'Website'}},Date.parse(cutoff)),null);
+ }
+});
+
 test('approved Lost prospects leave active targets and have a unique daily loss count attributed to their salesperson',()=>{
  const data=input(); Object.assign(data.leads[0],{status:'lost',lost_at:at,loss_review:{status:'approved',reviewed_at:at}});
  data.tasks.push({_id:'closed-task',lead_id:'a1',assignee_id:'a',status:'open',due_at:at,createdAt:at});
