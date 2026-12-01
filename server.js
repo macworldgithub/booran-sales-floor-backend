@@ -195,6 +195,7 @@ installExternalWebhook(router, getFlwupDb);
 installInboundEmailWebhook(router, getFlwupDb);
 installAuth(router, () => resolveDatabase('MONGODB_URI_FLWUP'));
 installStaffAdmin(router, getFlwupDb, getBooranDb);
+require('./lib/department-deliveries').installDepartmentDeliveries(router, getFlwupDb);
 installAllocation(router, getFlwupDb);
 installConnex(router, getFlwupDb, app.locals.connex);
 installConnexNotifications(router, getFlwupDb, { sms });

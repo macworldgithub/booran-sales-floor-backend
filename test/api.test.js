@@ -1796,7 +1796,7 @@ function fixtureDb(records) {
         }
         for (const [key, value] of Object.entries(update.$addToSet || {})) row[key] = [...new Set([...(row[key] || []), ...(value.$each || [value])])];
         for (const key of Object.keys(update.$unset || {})) delete row[key];
-        for (const [key, value] of Object.entries(update.$inc || {})) row[key] = (row[key] || 0) + value;
+        for (const [key, value] of Object.entries(update.$inc || {})) set(row, key, (read(row, key) || 0) + value);
         for (const [key, value] of Object.entries(update.$push || {})) (row[key] ||= []).push(value);
         for (const [key, value] of Object.entries(update.$max || {})) if (row[key] == null || row[key] < value) row[key] = value;
         return { ...row };
@@ -2119,6 +2119,84 @@ test('staff administration requires a super admin and applies saved site access 
   assert.equal((await update(user._id)).status, 404);
   assert.equal((await update(account.id)).status, 200);
   assert.deepEqual((await request('/leads', { headers })).body.data.map(lead => lead.name), ['Carol']);
+});
+
+test('six-digit staff setup requires a current private link and grants access only after activation', async t => {
+  const { request, records, user } = await api(t);
+  user.role = 'super_admin';
+  const site = 'BYD South Morang';
+  records.rooftops = [{ name: site }];
+  const setupCode = '123456';
+  const password = 'unique-staff-password';
+  const input = { name: 'Finance fixture', email: 'finance@example.test', role: 'finance', site, allowedSites: [site] };
+  const post = (path, body, headers) => request(path, { method: 'POST', body: JSON.stringify(body), headers });
+  const signedOut = { cookie: '' };
+  assert.equal((await post('/admin/staff', { ...input, password: setupCode })).status, 400);
+  const created = await post('/admin/staff', { ...input, setupCode });
+  assert.equal(created.status, 201);
+  const { activationToken, id, active } = created.body.data;
+  assert.equal(active, false);
+  assert.match(activationToken, /^[a-f0-9]{64}$/);
+  assert.equal(records.users[1].passwordHash, undefined);
+  assert.notEqual(records.users[1].activation.codeHash, setupCode);
+  const directory = (await request('/admin/staff')).body.data;
+  for (const role of ['admin', 'finance', 'aftermarket', 'fleet']) assert.ok(directory.roles.includes(role));
+  assert.ok(directory.accounts[0].activationExpiresAt);
+  assert.equal(directory.accounts[0].activationToken, undefined);
+  assert.equal((await post('/auth/login', { email: input.email, password: setupCode }, signedOut)).status, 401);
+  assert.equal((await post('/auth/activate', { token: activationToken, code: '000000', password }, signedOut)).status, 400);
+  assert.equal(records.users[1].activation.attempts, 1);
+  assert.equal((await post('/auth/activate', { token: activationToken, code: setupCode, password: setupCode }, signedOut)).status, 400);
+  const renewed = await post(`/admin/staff/${id}/activation`, { setupCode });
+  assert.equal(renewed.status, 200);
+  const activate = token => post('/auth/activate', { token, code: setupCode, password }, signedOut);
+  assert.equal((await activate(activationToken)).status, 400);
+  const results = await Promise.all([activate(renewed.body.data.activationToken), activate(renewed.body.data.activationToken)]);
+  assert.deepEqual(results.map(result => result.status).sort(), [200, 400]);
+  assert.equal(records.users[1].activation, undefined);
+  const login = await post('/auth/login', { email: input.email, password }, signedOut);
+  assert.equal(login.status, 200);
+  assert.equal(login.body.data.user.role, 'finance');
+  assert.equal(login.body.data.user.viewCost, true);
+  assert.equal((await post(`/admin/staff/${id}/activation`, { setupCode })).status, 404);
+});
+
+test('department sessions get dealership-scoped, role-specific deliveries and read-only routes', async t => {
+  const { request, records, user } = await api(t);
+  const site = 'BYD South Morang';
+  user.site = site;
+  records.vehicles[0].vehicleCost = 21000;
+  records.deliveries = [
+    { _id: new ObjectId(), dealership: site, stock_number: 'RETAIL', customer_name: 'Retail buyer', finance_approval: 'Yes', requested_items: ['Tint'], notes: 'Private notes' },
+    { _id: new ObjectId(), dealership: site, stock_number: 'FLEET', customer_name: 'Fleet buyer', fleet_company: 'Fleet Co', is_fleet: true, requested_items: ['Mats'] },
+    { _id: new ObjectId(), dealership: 'Booran Cheltenham', stock_number: 'OTHER', is_fleet: true },
+  ];
+  for (const role of ['admin', 'finance', 'aftermarket', 'fleet']) {
+    user.role = role;
+    const { body, status } = await request('/department/deliveries?rooftop=All%20Locations');
+    assert.equal(status, 200);
+    assert.deepEqual(body.data.map(row => row.stockNumber).sort(), role === 'fleet' ? ['FLEET'] : ['FLEET', 'RETAIL']);
+    assert.ok(body.data.every(row => row.dealership === site && row.notes === undefined));
+    const retail = body.data.find(row => row.stockNumber === 'RETAIL');
+    if (role === 'aftermarket') {
+      assert.deepEqual(retail.jobs, ['Tint']);
+      assert.equal(retail.customer, undefined);
+    }
+    if (role === 'fleet') assert.equal(body.data[0].fleetCompany, 'Fleet Co');
+    if (retail) assert.equal(retail.financeApproval, role === 'finance' ? 'Yes' : undefined);
+    assert.equal((await request('/department/deliveries?search=NO-MATCH')).body.pagination.total, 0);
+    for (const path of ['/leads', '/inventory/action-items', '/unified/search?q=test', '/admin/staff', '/deliveries']) {
+      assert.equal((await request(path)).status, 403);
+    }
+    assert.equal((await request('/appointments')).status, role === 'admin' ? 200 : 403);
+    assert.equal((await request('/appointments', { method: 'POST', body: '{}' })).status, 403);
+    const inventory = await request('/inventory/vehicles');
+    assert.equal(inventory.status, role === 'aftermarket' ? 403 : 200);
+    if (inventory.status === 200) {
+      assert.deepEqual(inventory.body.data.map(row => row.stockNumber), ['S1']);
+      assert.equal(inventory.body.data[0].vehicleCost, role === 'finance' ? 21000 : undefined);
+    }
+  }
 });
 
 test('hidden vehicles remain stored and sales consultants see only their own work', async (t) => {
