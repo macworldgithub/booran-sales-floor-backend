@@ -29,6 +29,7 @@ const { installCrmReport } = require('./lib/crm-report');
 const { installSalesWorkflows } = require('./lib/sales-workflows');
 const { installDealerSocketDms } = require('./lib/dealersocket-dms');
 const { installAppraisalCentre } = require('./lib/appraisal-centre');
+const { installAppraisalFormWebhook } = require('./lib/appraisal-form-webhook');
 const { createTradeInService, installTradeInManagement, installPublicTradeIn } = require('./lib/trade-in-opportunities');
 const { createValuationService, installPublicValuations } = require('./lib/trade-valuations');
 const { installSitePresence } = require('./lib/site-presence');
@@ -191,6 +192,7 @@ router.get('/health', async (req, res) => {
 
 installPublicMedia(router, () => resolveDatabase('MONGODB_URI_FLWUP'), storage);
 installPublicTradeIn(router, () => resolveDatabase('MONGODB_URI_FLWUP'), storage);
+installAppraisalFormWebhook(router, getFlwupDb);
 installPublicValuations(router, getFlwupDb, storage);
 const sweepLeadAlerts = async () => checkAgedLeads(await getFlwupDb());
 installNexgate(router, nextgate, sweepLeadAlerts);

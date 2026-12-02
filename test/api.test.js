@@ -566,6 +566,53 @@ test('trade service feed authenticates, scopes and updates the same booking on c
   assert.equal((await post({...body,leadId:undefined,status:'cancelled'})).status,201);
   assert.equal(records.service_bookings.length,1); assert.equal(records.service_bookings[0].status,'cancelled');
 });
+test('the website form writes a customer-linked appraisal to its configured rooftop and is safe to retry', async t => {
+  const secret = 'fixture-appraisal-form-key-at-least-32-characters';
+  tradeEnvironment(t, { APPRAISAL_FORM_WEBHOOK_SECRET: secret, APPRAISAL_FORM_WEBHOOK_DEALERSHIP: 'South Morang Hyundai' });
+  const { request, records } = await api(t);
+  const body = { submissionId: 'website-0001', customer: { name: 'Test Customer', email: 'sample.customer@example.com' },
+    vehicle: { make: 'Toyota', model: 'Kluger', rego: 'test01', odometer: 82500, year: 2019 }, notes: 'Small scratch' };
+  const path = '/webhooks/appraisals';
+  const post = (data, url = path, token = secret) => request(url, {
+    method: 'POST', headers: { cookie: '', authorization: 'Bearer ' + token }, body: JSON.stringify(data),
+  });
+  assert.equal((await post(body, path, 'wrong')).status, 403);
+  assert.equal((await post({ ...body, dealership: 'BYD South Morang' })).status, 400);
+  assert.equal((await post({ ...body, customer: { name: 'Test Customer' } })).status, 400);
+  assert.equal((await post(body, path + '?dryrun=true')).status, 400);
+  assert.deepEqual((await post(body, path + '?dryRun=true')).body, { success: true, data: { valid: true, dryRun: true } });
+  assert.equal(records.leads.length, 3);
+  assert.equal(records.appraisals?.length || 0, 0);
+
+  const saved = await post(body);
+  assert.equal(saved.status, 201, saved.body.error);
+  const appraisal = records.appraisals[0], customer = records.leads.at(-1);
+  assert.equal(appraisal.dealership, 'South Morang Hyundai');
+  assert.equal(appraisal.lead_id, String(customer._id));
+  assert.equal(appraisal.workflow_status, 'ready');
+  assert.equal(appraisal.submitted_for_valuation_at, undefined);
+  assert.equal(appraisal.rego, 'TEST01');
+  assert.equal(customer.owner_name, 'Unassigned');
+  assert.equal(customer.trade_in.make, 'Toyota');
+  assert.equal(saved.body.data.appraisalId, String(appraisal._id));
+  const repeated = await post(body);
+  assert.equal(repeated.status, 200);
+  assert.deepEqual(repeated.body.data, { appraisalId: saved.body.data.appraisalId, created: false });
+  assert.equal(records.appraisals.length, 1);
+  assert.equal((await post({ ...body, notes: 'Changed' })).status, 409);
+  const list = await request('/appraisals?rooftop=South%20Morang%20Hyundai&search=website-0001');
+  assert.equal(list.body.data[0]._id, saved.body.data.appraisalId);
+  assert.equal((await request('/appraisals?rooftop=BYD%20South%20Morang')).body.data.length, 0);
+
+  customer.owner_id = 'existing-owner';
+  const next = await post({ ...body, submissionId: 'website-0002' });
+  assert.equal(next.status, 201, next.body.error);
+  assert.equal(records.leads.length, 4);
+  assert.equal(records.appraisals[1].owner_id, 'existing-owner');
+  assert.equal(records.appraisals[1].lead_id, String(customer._id));
+  assert.equal((await post({ ...body, submissionId: 'website-0003', customer: { ...body.customer, name: 'Different Person' } })).status, 409);
+  assert.equal(records.appraisals.length, 2);
+});
 test('trade customer links protect private photos and submit once into the valuation queue', async t => {
   tradeEnvironment(t,{TRADE_IN_SEND_ENABLED:'false'});
   const {app,records,request}=await api(t);
