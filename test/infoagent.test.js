@@ -77,6 +77,7 @@ test('infoagent normalizeResponse parses clean NEVDIS payload correctly', () => 
   assert.equal(normalized.registration.expiryDate, '2027-03-13');
   assert.equal(normalized.riskFlags.isStolen, false);
   assert.equal(normalized.riskFlags.isWrittenOff, false);
+  assert.equal(normalized.wovr_status, 'clear');
   assert.equal(normalized.warnings.length, 0);
   assert.equal(normalized.source, 'InfoAgent NEVDIS');
 });
@@ -119,6 +120,7 @@ test('infoagent normalizeResponse flags stolen and written-off risks', () => {
   const normalized = infoagent.normalizeResponse(riskyPayload, 'STOLEN1', 'NSW');
   assert.equal(normalized.riskFlags.isStolen, true);
   assert.equal(normalized.riskFlags.isWrittenOff, true);
+  assert.equal(normalized.wovr_status, 'recorded');
   assert.equal(normalized.registration.status, 'EXPIRED');
   assert.ok(normalized.warnings.some(w => w.includes('WRITTEN-OFF ALERT')));
   assert.ok(normalized.warnings.some(w => w.includes('POLICE STOLEN ALERT')));
@@ -129,4 +131,11 @@ test('infoagent normalizeResponse returns null on non-success or empty payloads'
   assert.equal(infoagent.normalizeResponse(null), null);
   assert.equal(infoagent.normalizeResponse({ result: { responseCode: 'VEHICLE_NOT_FOUND' } }), null);
   assert.equal(infoagent.normalizeResponse({ result: { responseCode: 'SUCCESS', vehicles: [] } }), null);
+});
+
+test('an omitted write-off product is reported as unavailable', () => {
+  const result = infoagent.normalizeResponse({ result: { responseCode: 'SUCCESS', vehicles: [
+    { identification: { vin: '6T9P01V97PANA4001' } },
+  ] } });
+  assert.equal(result.wovr_status, 'unavailable');
 });

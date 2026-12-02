@@ -566,6 +566,56 @@ test('trade service feed authenticates, scopes and updates the same booking on c
   assert.equal((await post({...body,leadId:undefined,status:'cancelled'})).status,201);
   assert.equal(records.service_bookings.length,1); assert.equal(records.service_bookings[0].status,'cancelled');
 });
+test('trade lookup returns PPSR and WOVR together before a customer is selected and saves the same checks', async t => {
+  const providerUrl = 'https://ppsr.example.test/lookup';
+  const infoagent = require('../lib/infoagent');
+  const vin = '6T9P01V97PANA4001';
+  let ppsrRequests = 0;
+  tradeEnvironment(t, { PPSR_URL: providerUrl, PPSR_TOKEN: 'test-only' });
+  t.mock.method(infoagent, 'isConfigured', () => true);
+  t.mock.method(infoagent, 'lookupVehicle', async ({ rego }) => ({
+    rego, vin, make: 'Ford', model: 'Test', year: 2021, wovr_status: 'recorded', riskFlags: { isWrittenOff: true },
+  }));
+  t.mock.method(infoagent, 'lookupByVin', async () => null);
+  const fetchRequest = global.fetch;
+  t.mock.method(global, 'fetch', async (url, options) => {
+    if (url !== providerUrl) return fetchRequest(url, options);
+    assert.equal(JSON.parse(options.body).vin, vin);
+    assert.ok(options.headers['Idempotency-Key']);
+    ppsrRequests++;
+    return Response.json({ status: 'encumbered', reference: 'FIXTURE-123' });
+  });
+  const { request, records } = await api(t);
+  const post = (path, body, options = {}) => request(path, { method: 'POST', body: JSON.stringify(body), ...options });
+  const path = '/appraisals/vehicle-lookup';
+  assert.equal((await post(path, { rego: 'TEST01', state: 'VIC' }, { headers: { cookie: '' } })).status, 401);
+  const lookup = await post(path, { rego: 'TEST01', state: 'VIC' });
+  assert.equal(lookup.status, 200, lookup.body.error);
+  assert.equal(lookup.body.data.vin, vin);
+  assert.equal(lookup.body.data.wovr_status, 'recorded');
+  assert.equal(lookup.body.data.ppsr.status, 'encumbered');
+  assert.equal((await post(path, { rego: 'TEST01', state: 'VIC' })).body.data.ppsr.reference, 'FIXTURE-123');
+  assert.equal(ppsrRequests, 1);
+
+  const lead = records.leads[0], photoId = new ObjectId();
+  records.message_media = [{ _id: photoId, lead_id: String(lead._id), dealership_name: lead.dealership_name,
+    name: 'front.jpg', status: 'ready', visibility: 'private', purpose: 'inspection', content_type: 'image/jpeg' }];
+  const saved = await post(`/leads/${lead._id}/appraisals`, {
+    vin, make: 'Ford', model: 'Test', year: 2021, odometer: 82000, submitForValuation: true,
+    requestId: '71234567-7654-4321-8912-241234567890', walkaround: [{ section: 'front', photoIds: [String(photoId)] }],
+  });
+  assert.equal(saved.status, 201, saved.body.error);
+  assert.equal(saved.body.data.wovr_status, 'recorded');
+  assert.equal(saved.body.data.ppsr.reference, 'FIXTURE-123');
+  assert.equal(ppsrRequests, 1);
+
+  tradeEnvironment(t, { PPSR_URL: '', PPSR_TOKEN: '' });
+  const entered = await post(path, { vin: 'JTEBR3FJX0K101854' });
+  assert.equal(entered.status, 200, entered.body.error);
+  assert.equal(entered.body.data.source, 'Entered VIN');
+  assert.equal(entered.body.data.wovr_status, 'unavailable');
+  assert.equal(entered.body.data.ppsr.status, 'error');
+});
 test('the website form writes a customer-linked appraisal to its configured rooftop and is safe to retry', async t => {
   const secret = 'fixture-appraisal-form-key-at-least-32-characters';
   tradeEnvironment(t, { APPRAISAL_FORM_WEBHOOK_SECRET: secret, APPRAISAL_FORM_WEBHOOK_DEALERSHIP: 'South Morang Hyundai' });
