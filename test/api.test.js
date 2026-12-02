@@ -116,12 +116,21 @@ test('inventory quotes snapshot the advertised price, save private PDFs and foll
   records.rooftops = [{ name: site, phone: '03 9000 0000', websiteUrl: 'https://dealer.example.test' }];
   const path = `/inventory/vehicles/${stock._id}/quotes`;
   const requestId = '7c202c1d-11d1-4b48-b604-b80663dc91a1';
+  const appraisal = { _id: new ObjectId(), lead_id: String(lead._id), dealership: site, owner_id: lead.owner_id,
+    workflow_status: 'valued', valuation_state: 'approved', submitted_for_valuation_at: '2026-12-01T03:00:00Z', revision: 2,
+    rego: '2EZ9NB', make: 'Toyota', model: 'Kluger', valuation: { amount_cents: 2850000 } };
+  records.appraisals = [appraisal, { ...appraisal, _id: new ObjectId(), lead_id: String(records.leads[1]._id) }];
   const photo = Buffer.from([255, 216, 1, 255, 217]).toString('base64');
   const body = { requestId, expectedPriceCents: 8671700, leadId: String(lead._id), notes: 'Quote for <winter> sale.',
     inclusions: [{ description: 'Registration and CTP', cents: 0 }, { description: 'Mats', cents: 30000 }],
-    trade: { rego: '2EZ9NB', make: 'Toyota', model: 'Kluger', allowanceCents: 2850000 },
+    trade: { appraisalId: String(appraisal._id), allowanceCents: 1 },
     deposit: { cents: 100000, reference: 'private-receipt-reference', photos: [photo], received: true } };
   const post = (data, endpoint = path) => request(endpoint, { method: 'POST', body: JSON.stringify(data) });
+  assert.equal((await post({ ...body, trade: { allowanceCents: 2850000 } })).status, 400);
+  assert.equal((await post({ ...body, trade: { appraisalId: String(records.appraisals[1]._id) } })).status, 409);
+  appraisal.valuation_state = 'awaiting_offers';
+  assert.equal((await post(body)).status, 409);
+  appraisal.valuation_state = 'approved';
   assert.equal((await post({ ...body, expectedPriceCents: 8671799 })).status, 409);
   assert.equal((await post({ ...body, leadId: String(records.leads[1]._id) })).status, 404);
   assert.equal((await post({ ...body, vehiclePhotos: ['PHN2Zz4='] })).status, 400);

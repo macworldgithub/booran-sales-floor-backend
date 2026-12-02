@@ -30,6 +30,7 @@ const { installSalesWorkflows } = require('./lib/sales-workflows');
 const { installDealerSocketDms } = require('./lib/dealersocket-dms');
 const { installAppraisalCentre } = require('./lib/appraisal-centre');
 const { createTradeInService, installTradeInManagement, installPublicTradeIn } = require('./lib/trade-in-opportunities');
+const { createValuationService, installPublicValuations } = require('./lib/trade-valuations');
 const { installSitePresence } = require('./lib/site-presence');
 const { installProspects, businessId } = require('./lib/prospects');
 const { installCustomerProfile } = require('./lib/customer-profile');
@@ -190,6 +191,7 @@ router.get('/health', async (req, res) => {
 
 installPublicMedia(router, () => resolveDatabase('MONGODB_URI_FLWUP'), storage);
 installPublicTradeIn(router, () => resolveDatabase('MONGODB_URI_FLWUP'), storage);
+installPublicValuations(router, getFlwupDb, storage);
 const sweepLeadAlerts = async () => checkAgedLeads(await getFlwupDb());
 installNexgate(router, nextgate, sweepLeadAlerts);
 installExternalWebhook(router, getFlwupDb);
@@ -220,6 +222,7 @@ installDealerSocketDms(router, getFlwupDb, dealerSocketDms);
 require('./lib/vehicle-quotes').installVehicleQuotes(router, getFlwupDb, getBooranDb, stockDeals, quotePdf);
 installAppraisalCentre(router, getFlwupDb);
 app.locals.tradeIns = createTradeInService(getFlwupDb, { sms });
+app.locals.tradeValuations = createValuationService(getFlwupDb, { sms });
 installTradeInManagement(router, getFlwupDb, app.locals.tradeIns);
 installSitePresence(router, getFlwupDb, storage);
 installLeadAlerts(router, getFlwupDb);
@@ -963,6 +966,8 @@ if (!process.env.VERCEL) {
       console.log(`Booran Sales Floor API listening on ${host}:${port}`);
       const checkTradeIns = () => app.locals.tradeIns.sweep().catch(() => console.warn('Trade-in automation check unavailable.'));
       void checkTradeIns(); interval(checkTradeIns, 60000);
+      const checkValuations = () => app.locals.tradeValuations.sweep().catch(() => console.warn('Trade valuation check unavailable.'));
+      void checkValuations(); interval(checkValuations, 60000);
       const refreshInventoryInsights = () => app.locals.inventoryInsights.refresh().catch(() => console.warn('Inventory cost and engagement refresh unavailable.'));
       void refreshInventoryInsights(); interval(refreshInventoryInsights, 15 * 60 * 1000);
       let dpSnapshotRunning = false;
