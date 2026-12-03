@@ -6,6 +6,64 @@ const { createApp } = require('../server');
 const { hashPassword } = require('../lib/password');
 const { syncSmsCampaign } = require('../lib/sms-campaign-sync');
 
+test('trade price alerts show current offers to the authorised site managers until approval', async t => {
+  const { request, records, user } = await api(t);
+  const lead = records.leads[0], site = lead.dealership_name, now = '2026-12-03T01:00:00.000Z';
+  const offer = (id, round) => ({ id, round, name: 'Fixture valuer', amount_cents: 1425000, notes: 'Private price note', createdAt: now });
+  const appraisal = (rego, overrides) => ({ _id: new ObjectId(), lead_id: String(lead._id), dealership: site, rego,
+    year: 2022, make: 'Hyundai', model: 'Tucson', submitted_for_valuation_at: now, valuation_state: 'awaiting_offers',
+    workflow_status: 'awaiting_offers', valuation_round: 2, ...overrides });
+  const current = appraisal('REVIEW1', { offers: [offer('old', 1), offer('new', 2)], revision: 0 });
+  const manual = appraisal('MANUAL1', { offers: [offer('manual')], submitted_for_valuation_at: undefined, valuation_state: undefined, workflow_status: 'ready' });
+  records.appraisals = [current, manual, appraisal('OLDROUND', { offers: [offer('only-previous', 1)] }),
+    appraisal('APPROVED', { valuation_state: 'approved', offers: [offer('approved', 2)] }),
+    appraisal('CLOSED', { workflow_status: 'lost', offers: [offer('closed', 2)] }),
+    appraisal('FOREIGN', { dealership: 'Booran Cheltenham', offers: [offer('foreign', 2)] })];
+  const url = '/appraisals/prices-received';
+  let response = await request(url);
+  assert.equal(response.status, 200, response.body.error);
+  assert.equal(response.body.data.total, 2);
+  assert.deepEqual(response.body.data.items.map(item => [item.rego, item.offerCount]).sort(), [['MANUAL1', 1], ['REVIEW1', 1]]);
+  assert.doesNotMatch(JSON.stringify(response.body), /Private price note|1425000|FOREIGN/);
+  const approved = await request(`/appraisals/${current._id}/valuation`, { method: 'POST', body: JSON.stringify({ revision: 0, amountCents: 1300000, bufferCents: 0 }) });
+  assert.equal(approved.status, 200, approved.body.error);
+  response = await request(url);
+  assert.deepEqual(response.body.data.items.map(item => item.rego), ['MANUAL1']);
+  user.role = 'sales_consultant';
+  assert.equal((await request(url)).status, 403);
+});
+
+test('inspection upload streams a large JPEG in confirmed chunks while licence photos retain their size limit', async t => {
+  const chunks = [];
+  const { request, records, baseUrl, token } = await api(t, { storage: { ...require('../lib/media-storage'),
+    prepare: async () => ({ chunk_size: 2 * 1024 * 1024 }),
+    uploadChunk: async (row, offset, bytes) => { chunks.push({ offset, size: bytes.length }); return offset + bytes.length; },
+    complete: async () => {},
+  } });
+  const base = `/leads/${records.leads[0]._id}/media`;
+  const photo = Buffer.alloc(3 * 1024 * 1024);
+  photo.set([0xff, 0xd8, 0xff, 0xe1]);
+  const metadata = { name: 'phone-gallery.jpg', content_type: 'image/jpeg', visibility: 'private', size: photo.length };
+  const start = purpose => request(base, { method: 'POST', body: JSON.stringify({ ...metadata, purpose }) });
+  assert.equal((await start('licence')).status, 400);
+  const prepared = await start('inspection');
+  assert.equal(prepared.status, 201, prepared.body.error);
+  const path = `${base}/${prepared.body.data.id}`;
+  for (let offset = 0; offset < photo.length; offset += prepared.body.data.upload.chunk_size) {
+    const bytes = photo.subarray(offset, offset + prepared.body.data.upload.chunk_size);
+    const response = await fetch(`${baseUrl}${path}/content?offset=${offset}`, { method: 'PUT', headers: {
+      cookie: `booran_session=${token}`, 'content-type': 'application/octet-stream',
+    }, body: bytes });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).data.next_offset, offset + bytes.length);
+  }
+  assert.deepEqual(chunks, [{ offset: 0, size: 2 * 1024 * 1024 }, { offset: 2 * 1024 * 1024, size: 1024 * 1024 }]);
+  const completed = await request(`${path}/complete`, { method: 'POST', body: '{}' });
+  assert.equal(completed.status, 200, completed.body.error);
+  assert.equal(records.message_media[0].status, 'ready');
+  assert.equal(records.message_media[0].content_type, 'image/jpeg');
+});
+
 test('stale merge reviews for already-merged incoming customers clear safely and retry without duplicating history', async t => {
   const {request,records,user}=await api(t),primary=records.leads[0],site=primary.dealership_name;
   primary.customer_phone='+61481711893';primary.customer_email='';primary.owner_id=String(user._id);primary.status='following_up';
