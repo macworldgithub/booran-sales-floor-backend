@@ -16,7 +16,7 @@ test('stale merge reviews for already-merged incoming customers clear safely and
   const stamp=new Date(Date.now()-1000);records.lead_merge_requests=[{_id:'stale-fixture',dealership:site,phone:primary.customer_phone,status:'open',updatedAt:stamp,incoming,candidate_ids:[String(primary._id)]}];
   records.lead_email_receipts=[{_id:'receipt',merge_request_id:'stale-fixture',status:'merge_review'}];
   let response=await request('/merge-requests');assert.equal(response.status,200,response.body.error);assert.equal(response.body.data[0].incomingPrimaryId,String(primary._id));
-  const payload={primaryId:String(primary._id),expectedUpdatedAt:stamp.toISOString()},resolve=()=>request('/merge-requests/stale-fixture/resolve',{method:'POST',body:JSON.stringify(payload)});
+  const payload={primaryId:String(primary._id),confirmed:true,expectedUpdatedAt:stamp.toISOString()},resolve=()=>request('/merge-requests/stale-fixture/resolve',{method:'POST',body:JSON.stringify(payload)});
   response=await resolve();assert.equal(response.status,200,response.body.error);assert.equal(primary.customer_email,'missing@example.test');assert.equal(records.lead_merge_requests[0].status,'merged');
   assert.equal(records.lead_email_receipts[0].lead_id,String(primary._id));assert.equal(secondary.merged_into,String(primary._id));assert.equal(primary.owner_id,String(user._id));assert.equal(primary.status,'following_up');
   assert.equal(primary.source_refs.find(row=>row.provider_id===String(secondary._id)).external.model,'Current source details');assert.equal(primary.loss_review,undefined);assert.equal(primary.next_action,undefined);
@@ -33,7 +33,7 @@ test('merge reviews resolve retired candidate aliases and reject redirecting an 
   records.lead_merge_requests=[{_id:'alias-fixture',dealership:site,phone:primary.customer_phone,status:'open',updatedAt:at,incoming:{...incoming,merged_into:undefined},candidate_ids:[String(retiredCandidate._id)]}];
   const listed=await request('/merge-requests');assert.equal(listed.status,200,listed.body.error);const review=listed.body.data[0];
   assert.deepEqual(new Set(review.candidates.map(row=>row._id)),new Set([String(primary._id),String(survivor._id)]));assert.equal(review.incomingPrimaryId,String(survivor._id));
-  const resolve=id=>request('/merge-requests/alias-fixture/resolve',{method:'POST',body:JSON.stringify({primaryId:id,expectedUpdatedAt:at.toISOString()})});
+  const resolve=id=>request('/merge-requests/alias-fixture/resolve',{method:'POST',body:JSON.stringify({primaryId:id,confirmed:true,expectedUpdatedAt:at.toISOString()})});
   let result=await resolve(String(primary._id));assert.equal(result.status,409);assert.equal(records.lead_merge_requests[0].status,'open');assert.equal(incoming.merged_into,String(survivor._id));
   result=await resolve(String(survivor._id));assert.equal(result.status,200,result.body.error);assert.equal(records.lead_merge_requests[0].primary_id,String(survivor._id));assert.equal(primary.merged_into,undefined);
 });
@@ -43,11 +43,111 @@ test('source-linked merge reviews clear without creating records and cross-site 
   const incoming={_id:new ObjectId(),dealership_name:site,customer_name:'Source enquiry',customer_phone:primary.customer_phone,source:'DealerSocket',notes:'Source alias'};
   const at=new Date();records.lead_source_links=[{_id:String(incoming._id),lead_id:String(primary._id),dealership:site}];
   records.lead_merge_requests=[{_id:'linked-fixture',dealership:site,phone:primary.customer_phone,status:'open',updatedAt:at,incoming,candidate_ids:[String(primary._id)]}];
-  const count=records.leads.length;let result=await request('/merge-requests/linked-fixture/resolve',{method:'POST',body:JSON.stringify({primaryId:String(primary._id),expectedUpdatedAt:at.toISOString()})});
+  const count=records.leads.length;let result=await request('/merge-requests/linked-fixture/resolve',{method:'POST',body:JSON.stringify({primaryId:String(primary._id),confirmed:true,expectedUpdatedAt:at.toISOString()})});
   assert.equal(result.status,200,result.body.error);assert.equal(records.leads.length,count);assert.equal(records.lead_source_links[0].lead_id,String(primary._id));
   records.leads.push({...incoming,merged_into:String(foreign._id)});records.lead_merge_requests[0].status='open';
   result=await request('/merge-requests');assert.equal(result.status,200);assert.equal(result.body.data[0].incomingPrimaryId,null);assert.ok(!JSON.stringify(result.body).includes(foreign.customer_name));
-  result=await request('/merge-requests/linked-fixture/resolve',{method:'POST',body:JSON.stringify({primaryId:String(primary._id),expectedUpdatedAt:at.toISOString()})});assert.equal(result.status,409);assert.equal(records.lead_merge_requests[0].status,'open');
+  result=await request('/merge-requests/linked-fixture/resolve',{method:'POST',body:JSON.stringify({primaryId:String(primary._id),confirmed:true,expectedUpdatedAt:at.toISOString()})});assert.equal(result.status,409);assert.equal(records.lead_merge_requests[0].status,'open');
+});
+
+test('a confirmed incoming enquiry can survive and receive missing details, history and linked work', async t => {
+  const { request, records, user } = await api(t);
+  const candidate = records.leads[0], site = candidate.dealership_name, candidateId = String(candidate._id);
+  const originalNote = { author: 'Original author', author_role: 'sales_consultant', date: new Date('2026-11-02T00:00:00Z'), note: 'Original diary note' };
+  Object.assign(candidate, { customer_phone: '+61412345678', customer_email: 'existing@example.test', owner_id: String(user._id), owner_name: user.name,
+    vehicle_make: 'Hyundai', vehicle_model: 'Tucson', nexgate: { stock_number: 'SM123' }, status: 'lost', diary_entries: [originalNote] });
+  const incomingNote = { author: 'Connex integration', date: '2026-11-03T00:00:00Z', note: 'Incoming diary note' };
+  const incoming = { _id: new ObjectId(), customer_name: 'Incoming Buyer', customer_phone: candidate.customer_phone, customer_email: '', owner_id: null,
+    owner_name: 'Unassigned', dealership_name: site, source: 'Connex', status: 'following_up', vehicle_model: 'Tucson Elite', diary_entries: [incomingNote] };
+  const id = String(incoming._id), updatedAt = new Date();
+  records.lead_merge_requests = [{ _id: 'incoming-fixture', status: 'open', dealership: site, phone: incoming.customer_phone, incoming, updatedAt, candidate_ids: [candidateId] }];
+  records.integration_sync = [{ _id: 'source', kind: 'connex_record', dealership: site, merge_request_id: 'incoming-fixture', outcome: 'merge_review' }];
+  records.appointments = [{ _id: new ObjectId(), leadId: candidateId, dealership: site }];
+  const load = async () => (await request('/merge-requests')).body.data[0];
+  let review = await load();
+  assert.equal(review.incomingSurvivorId, id);
+  assert.equal(review.incomingIsSaved, false);
+  assert.equal(review.candidates[0].stock_number, 'SM123');
+  const endpoint = '/merge-requests/incoming-fixture';
+  const resolve = overrides => request(`${endpoint}/resolve`, { method: 'POST', body: JSON.stringify({ primaryId: id, candidateId,
+    keepIncoming: true, confirmed: true, reviewVersion: review.reviewVersion, expectedUpdatedAt: review.updatedAt, ...overrides }) });
+  assert.equal((await resolve({ confirmed: false })).status, 400);
+  assert.equal((await resolve({ candidateId: String(records.leads[2]._id) })).status, 409);
+  assert.equal((await request(`${endpoint}/status?primaryId=${id}`)).body.data, null);
+  assert.ok(!records.leads.some(row => String(row._id) === id));
+  candidate.customer_email = 'updated@example.test';
+  assert.equal((await resolve()).status, 409, 'editing a compared record invalidates confirmation even if the request timestamp is unchanged');
+  review = await load();
+  const merged = await resolve();
+  assert.equal(merged.status, 200, merged.body.error);
+  assert.equal(merged.body.data._id, id);
+  assert.equal(merged.body.data.email, candidate.customer_email);
+  assert.equal(merged.body.data.owner_id, String(user._id));
+  assert.equal(merged.body.data.model, 'Tucson Elite');
+  assert.equal(merged.body.data.status, 'following_up');
+  assert.equal(merged.body.data.stock_number, 'SM123');
+  assert.equal(candidate.merged_into, id);
+  const saved = records.leads.find(row => String(row._id) === id);
+  assert.deepEqual(saved.diary_entries.slice(0, 2), [incomingNote, originalNote]);
+  assert.equal(records.appointments[0].leadId, id);
+  assert.equal(records.integration_sync[0].lead_id, id);
+  const audit = records.lead_merge_requests[0].transfer_summary;
+  assert.equal(audit.selected, 'incoming');
+  assert.equal(audit.secondary_id, candidateId);
+  assert.ok(audit.transferred_fields.includes('customer_email') && audit.transferred_fields.includes('stock_number'));
+  assert.equal(audit.appended_notes, 1);
+  assert.equal((await request(`${endpoint}/status?primaryId=${id}`)).body.data._id, id);
+  assert.equal((await request(`${endpoint}/status?primaryId=${candidateId}`)).status, 409);
+  assert.equal((await resolve()).status, 200);
+  assert.equal(saved.diary_entries.length, 3, 'retry does not duplicate the transfer or audit');
+  assert.equal((await request(`/leads/${candidateId}`)).body.data._id, id);
+});
+
+test('an incoming prospect with the same phone-derived ID can be kept without overwriting the existing record', async t => {
+  const { request, records } = await api(t);
+  const site = records.leads[0].dealership_name;
+  const post = (path, body) => request(path, { method: 'POST', body: JSON.stringify(body) });
+  const prospect = { dealership: site, phone: '0412345678', name: 'Original buyer', email: 'original@example.test' };
+  const created = await post('/prospects', prospect);
+  assert.equal(created.status, 201, created.body.error);
+  assert.equal((await post('/prospects', { ...prospect, name: 'Preferred buyer name', email: 'incoming@example.test' })).status, 409);
+  const review = (await request('/merge-requests')).body.data[0], candidateId = created.body.data._id;
+  assert.equal(review.incoming._id, candidateId);
+  assert.notEqual(review.incomingSurvivorId, candidateId);
+  const merged = await post(`/merge-requests/${review.id}/resolve`, { primaryId: review.incomingSurvivorId, candidateId, keepIncoming: true,
+    confirmed: true, expectedUpdatedAt: review.updatedAt, reviewVersion: review.reviewVersion });
+  assert.equal(merged.status, 200, merged.body.error);
+  assert.equal(merged.body.data.name, 'Preferred buyer name');
+  assert.equal(merged.body.data.email, 'incoming@example.test');
+  assert.deepEqual(merged.body.data.alternate_emails, ['original@example.test']);
+  assert.equal(records.leads.find(lead => String(lead._id) === candidateId).merged_into, review.incomingSurvivorId);
+});
+
+test('an incoming record already saved in Customer 360 survives without being recreated', async t => {
+  const { request, records } = await api(t);
+  const candidate = records.leads[0], site = candidate.dealership_name;
+  Object.assign(candidate, { customer_phone: '+61412345678', customer_email: 'candidate@example.test', vehicle_model: 'Seal', stock_number: 'SM505' });
+  const incoming = { _id: new ObjectId(), dealership_name: site, customer_name: 'Existing enquiry',
+    customer_phone: '+61491000000', customer_email: '', status: 'following_up', vehicle_model: '' };
+  records.leads.push(incoming);
+  const proposed = await request(`/leads/${incoming._id}`, { method: 'PATCH', body: JSON.stringify({ customer_phone: '0412345678' }) });
+  assert.equal(proposed.status, 409);
+  const review = (await request('/merge-requests')).body.data[0];
+  assert.ok(review.incomingIsSaved);
+  assert.equal(review.incomingSurvivorId, String(incoming._id));
+  const before = records.leads.length;
+  const result = await request(`/merge-requests/${review.id}/resolve`, { method: 'POST', body: JSON.stringify({
+    primaryId: review.incomingSurvivorId, candidateId: String(candidate._id), keepIncoming: true,
+    confirmed: true, expectedUpdatedAt: review.updatedAt, reviewVersion: review.reviewVersion,
+  }) });
+  assert.equal(result.status, 200, result.body.error);
+  assert.equal(records.leads.length, before);
+  assert.equal(candidate.merged_into, String(incoming._id));
+  assert.equal(result.body.data.phone, '+61491000000');
+  assert.deepEqual(result.body.data.alternate_phones, ['+61412345678']);
+  assert.equal(result.body.data.email, 'candidate@example.test');
+  assert.equal(result.body.data.model, 'Seal');
+  assert.equal(result.body.data.stock_number, 'SM505');
 });
 
 test('Dealer Principal dashboards and drilldowns isolate sites and financial data by management role', async t => {
@@ -1427,7 +1527,7 @@ test('inbound New and Used email is authenticated, idempotent, unassigned and qu
   const duplicate = await post('used', { ...input, text:input.text.replace('Email Customer','Different Customer'), to: 'SMHYUsed@goodshowroom.com', messageId: '<fixture-2@example.test>' });
   assert.equal(duplicate.body.data.status, 'merge_review'); assert.equal(records.leads.length, before);
   const review = (await request('/merge-requests')).body.data[0];
-  const resolved = await request(`/merge-requests/${review.id}/resolve`, { method: 'POST', body: JSON.stringify({ primaryId: String(lead._id), expectedUpdatedAt: review.updatedAt }) });
+  const resolved = await request(`/merge-requests/${review.id}/resolve`, { method: 'POST', body: JSON.stringify({ primaryId: String(lead._id), confirmed: true, expectedUpdatedAt: review.updatedAt }) });
   assert.equal(resolved.status, 200, resolved.body.error); assert.equal(records.leads.length, before);
   assert.equal((await request('/merge-requests')).body.pagination.total, 0);
   assert.equal((await post('new', { ...input, to: 'outside@example.com' })).status, 400);
@@ -1487,7 +1587,7 @@ test('merging different mobiles retains both search identities and prevents eith
   assert.deepEqual((await request('/leads?search=0499999999')).body.data.map(row => row.id), [String(primary._id)]);
   assert.equal((await request('/prospects', { method: 'POST', body: JSON.stringify({ name: 'Attempted duplicate', phone: '0499999999', dealership: primary.dealership_name }) })).status, 409);
   const review = (await request('/merge-requests')).body.data[0];
-  const resolved = await request(`/merge-requests/${review.id}/resolve`, { method: 'POST', body: JSON.stringify({ primaryId: String(primary._id), expectedUpdatedAt: review.updatedAt }) });
+  const resolved = await request(`/merge-requests/${review.id}/resolve`, { method: 'POST', body: JSON.stringify({ primaryId: String(primary._id), confirmed: true, expectedUpdatedAt: review.updatedAt }) });
   assert.equal(resolved.status, 200, 'manager reviews must also accept an alternate mobile previously confirmed on the primary: ' + resolved.body.error);
   assert.equal(resolved.body.data.id, String(primary._id));
 });
@@ -1499,7 +1599,7 @@ test('resolving a mobile-edit collision retires the existing secondary instead o
   records.leads.push(secondary);
   assert.equal((await request(`/leads/${secondary._id}`, { method: 'PATCH', body: JSON.stringify({ customer_phone: '0412345678' }) })).status, 409);
   const review = (await request('/merge-requests')).body.data[0];
-  const result = await request(`/merge-requests/${review.id}/resolve`, { method: 'POST', body: JSON.stringify({ primaryId: String(primary._id), expectedUpdatedAt: review.updatedAt }) });
+  const result = await request(`/merge-requests/${review.id}/resolve`, { method: 'POST', body: JSON.stringify({ primaryId: String(primary._id), confirmed: true, expectedUpdatedAt: review.updatedAt }) });
   assert.equal(result.status, 200, result.body.error);
   assert.equal(secondary.merged_into, String(primary._id));
   assert.ok(primary.diary_entries.some(row => row.note === 'Keep this history'));
