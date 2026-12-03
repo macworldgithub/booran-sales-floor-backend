@@ -858,6 +858,69 @@ test('bulk reassignment preserves future diary dates, transfers pending tasks, a
   result=await post(body);assert.equal(result.body.data.reassigned.length,0);assert.equal(result.body.data.errors[0].error,'Assignment changed. Refresh and review.');
 });
 
+test('allocation alerts are private, readable once, and refreshed by genuine reassignments', async t => {
+  const { request, records, user } = await api(t);
+  const lead = records.leads[0], id = String(lead._id), rooftop = encodeURIComponent(lead.dealership_name);
+  const reps = ['First', 'Second'].map(name => ({ _id: new ObjectId(), name, email: `${name.toLowerCase()}@example.test`, site: lead.dealership_name, role: 'sales_consultant', active: true }));
+  records.users.push(...reps);
+  const [first, second] = reps.map(rep => String(rep._id));
+  const signInAs = person => { records.sessions[0].userId = person._id; };
+  const assign = (expectedOwnerId, assigneeId) => request(`/leads/${id}/assignment`, { method: 'PATCH', body: JSON.stringify({ expectedOwnerId, assigneeId }) });
+  const feed = async (site = rooftop) => {
+    const response = await request(`/lead-alerts?kind=lead_assignment&unread=true&rooftop=${site}`);
+    assert.equal(response.status, 200, response.body.error);
+    return response.body;
+  };
+  const mark = alert => request(`/lead-alerts/${alert._id}/read?rooftop=${rooftop}`, { method: 'PATCH', body: '{}' });
+  const markAll = () => request(`/notifications/read-all?rooftop=${rooftop}`, { method: 'POST', body: '{"includeAlerts":true}' });
+
+  assert.equal((await assign(null, first)).status, 200);
+  assert.equal((await assign(null, first)).status, 409);
+  assert.equal((await assign(first, first)).status, 200);
+  assert.equal(records.sales_alerts.length, 1, 'saving the same owner or retrying creates no extra alert');
+  const initial = records.sales_alerts[0];
+  assert.equal((await feed()).pagination.total, 0, 'an allocating manager cannot read another recipient’s alerts');
+  assert.ok(!(await request('/lead-alerts')).body.data.some(alert => alert._id === initial._id));
+  assert.equal((await mark(initial)).status, 404);
+  assert.equal((await markAll()).status, 200);
+
+  signInAs(reps[0]);
+  const firstFeed = await feed();
+  assert.equal(firstFeed.pagination.total, 1);
+  assert.equal(firstFeed.data[0].customer, 'Alice');
+  assert.equal(firstFeed.data[0].assigned_by_name, user.name);
+  assert.equal(firstFeed.data[0].title, 'New lead assigned');
+  assert.equal((await feed('South%20Morang%20Kia')).pagination.total, 0);
+  assert.equal((await mark(initial)).status, 200);
+  assert.equal((await mark(initial)).status, 200, 'acknowledging twice is safe');
+  assert.equal((await feed()).pagination.total, 0);
+
+  signInAs(user);
+  lead.status = 'following_up';
+  const bulk = await request('/leads/bulk-assignment', { method: 'POST', body: JSON.stringify({ leads: [{ id, expectedOwnerId: first }], assigneeId: second }) });
+  assert.deepEqual(bulk.body.data.reassigned, [id]);
+  signInAs(reps[0]);
+  assert.equal((await feed()).pagination.total, 0);
+  assert.equal((await mark(initial)).status, 404);
+  signInAs(reps[1]);
+  const secondFeed = await feed();
+  assert.equal(secondFeed.pagination.total, 1);
+  assert.equal(secondFeed.data[0].title, 'Opportunity assigned');
+  assert.equal((await markAll()).status, 200);
+  assert.equal((await feed()).pagination.total, 0);
+
+  signInAs(user);
+  lead.loss_review = { id: 'review-id', status: 'pending' };
+  const review = await request(`/leads/${id}/loss-review`, { method: 'POST', body: JSON.stringify({ action: 'reassign', reviewId: 'review-id', assigneeId: first, notes: 'Follow up' }) });
+  assert.equal(review.status, 200, review.body.error);
+  signInAs(reps[0]);
+  assert.equal((await feed()).pagination.total, 1, 'the same salesperson gets a fresh alert when the opportunity is allocated back');
+  signInAs(user);
+  assert.equal((await assign(first, null)).status, 200);
+  signInAs(reps[0]);
+  assert.equal((await feed()).pagination.total, 0, 'unassigning clears the previous recipient’s unread alert');
+});
+
 test('imported Nextgate and DealerSocket identities attach once; conflicting identities request manager review', async () => {
   const {createUniqueLead}=require('../lib/lead-identity'),records={},db=fixtureDb(records),primary={_id:new ObjectId(),dealership_name:'South Morang Hyundai',source:'Nexgate',customer_name:'Alex Example',customer_phone:'0412345678',customer_email:'alex@example.test',status:'following_up',owner_id:'salesperson',created_at:'2026-01-01T00:00:00Z'};
   records.leads=[primary];const incoming={...primary,_id:new ObjectId(),source:'DealerSocket',deal_id:'socket-fixture',customer_phone:'+61412345678',notes:'Source details'};
