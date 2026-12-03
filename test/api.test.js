@@ -3649,6 +3649,54 @@ test('daily traffic enforces salesperson ownership across messages, tasks, prior
  user.role='contractor';assert.equal((await request('/daily-traffic')).status,403);assert.equal((await request('/daily-traffic/customers')).status,403);
 });
 
+test('prospect previews carry the latest three notes and the next scoped appointment in the list response', async t => {
+  const { request, records, user } = await api(t);
+  user.role = 'sales_consultant';
+  const lead = records.leads[0], owner = String(user._id), id = String(lead._id), site = lead.dealership_name;
+  const now = Date.now(), at = offset => new Date(now + offset).toISOString();
+  const names = ['Old note', 'Most recent\n' + 'a'.repeat(600), 'Second', 'Third'];
+  Object.assign(lead, { created_at: at(-1000), owner_id: owner, deal_id: 'LEGACY-LEAD', diary_entries: names.map((note, index) => ({
+    author: 'Fixture manager', author_role: 'manager', kind: 'note', note, date: at([-800, -100, -300, -500][index]),
+  })) });
+  records.leads.push({ ...lead, _id: new ObjectId(), owner_id: String(new ObjectId()), customer_name: 'Teammate buyer',
+    diary_entries: [{ note: 'Teammate-only note', author: 'Fixture manager', date: at(-50) }] });
+  const appointment = (title, status, offset, leadId = id, dealership = site, consultant_id = owner) => ({
+    _id: new ObjectId(), leadId, dealership, consultant_id, type: title, status, when: at(offset),
+  });
+  records.appointments = [appointment('Other rooftop', 'Booked', 1000, id, 'South Morang Kia'),
+    appointment('Other consultant', 'Booked', 2000, id, site, String(new ObjectId())),
+    appointment('Cancelled', 'Cancelled', 3000), appointment('Past', 'Booked', -3000),
+    appointment('Later test drive', 'Booked', 300000), appointment('Incoming test drive', 'Confirmed', 60000, lead.deal_id)];
+
+  const plain = await request('/leads');
+  assert.equal(plain.status, 200, plain.body.error);
+  assert.deepEqual(plain.body.data[0].diary_entries.map(note => note.note), names, 'the full diary order is preserved');
+  assert.equal(plain.body.data[0].next_appointment, undefined);
+  const list = await request('/leads?notesPreview=true');
+  assert.deepEqual(list.body.data[0].next_appointment, { title: 'Incoming test drive', due_at: at(60000), status: 'Confirmed' });
+
+  const date = require('../lib/followup-policy').dayKey(at(-1000));
+  const result = await request(`/daily-traffic/customers?notesPreview=true&date=${date}`);
+  assert.equal(result.status, 200, result.body.error);
+  assert.equal(result.body.pagination.total, 1);
+  const preview = result.body.data[0].notesPreview;
+  assert.deepEqual(preview.diary_entries.map(note => note.note.split('\n')[0]), ['Most recent', 'Second', 'Third']);
+  assert.ok(preview.diary_entries[0].note.endsWith('…') && preview.diary_entries[0].note.length <= 360);
+  assert.equal(preview.diary_entries[0].author_role, 'manager');
+  assert.equal(preview.next_appointment.title, 'Incoming test drive');
+  assert.doesNotMatch(JSON.stringify(result.body), /Teammate-only note|Other consultant|Other rooftop/);
+
+  const priority = await request('/crm/report/leads?filter=active&notesPreview=true');
+  assert.equal(priority.status, 200, priority.body.error);
+  assert.deepEqual(priority.body.data.find(row => row.lead._id === id)?.notesPreview, preview);
+  assert.doesNotMatch(JSON.stringify(priority.body), /Teammate-only note/);
+
+  lead.next_action = { title: 'Call back', status: 'open', due_at: at(90000) };
+  const followingUp = await request('/leads?notesPreview=true');
+  assert.equal(followingUp.body.data[0].next_appointment, undefined);
+  assert.equal(followingUp.body.data[0].next_action.title, 'Call back');
+});
+
 test('daily traffic invalidates cached allocation state after an authorized assignment',async t=>{
  const {request,records,user}=await api(t),lead=records.leads[0];lead.created_at=new Date().toISOString();
  assert.equal((await request('/daily-traffic')).body.data.priorities.unassigned,1);

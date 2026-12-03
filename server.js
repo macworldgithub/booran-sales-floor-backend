@@ -36,6 +36,7 @@ const { installSitePresence } = require('./lib/site-presence');
 const { installProspects, businessId } = require('./lib/prospects');
 const { installCustomerProfile } = require('./lib/customer-profile');
 const { installLeadAlerts, recordAlert, checkAgedLeads } = require('./lib/lead-alerts');
+const { upcomingAppointments } = require('./lib/prospect-preview');
 const { installSmsNotifications } = require('./lib/sms-notifications');
 const { createInventoryInsightsService, decorateVehicleEngagement } = require('./lib/inventory-insights');
 const { pollInbound } = require('./lib/inbound-messages');
@@ -271,7 +272,12 @@ router.get('/leads', async (req, res) => {
       db.collection('leads').countDocuments(query),
     ]);
 
-    const formattedLeads = leads.map(serializeLead);
+    const appointments = req.query.notesPreview === 'true' ? await upcomingAppointments(db, leads) : null;
+    const formattedLeads = leads.map(lead => {
+      const formatted = serializeLead(lead);
+      const appointment = appointments?.get(String(lead._id));
+      return appointment ? { ...formatted, next_appointment: appointment } : formatted;
+    });
 
     res.json({
       success: true,
