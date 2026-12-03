@@ -2714,6 +2714,50 @@ test('BYD inventory displays and searches saved Virtual Yard plates when the sto
   assert.equal((await request(`/inventory/vehicles/${stock._id}`)).body.data.rego, undefined);
 });
 
+test('South Morang Cluster respects site access and BYD stock recovers saved details without inventing cost', async t => {
+  const { request, records, user } = await api(t);
+  const stock = records.vehicles[0], site = stock.rooftopName;
+  stock.external = { virtualyard: { site, title: '2025 BYD Seal Premium', vin: '6T9P01V97PANA4001', buildDate: '03/2025',
+    registration: 'BYD123', priceAud: 45000, odometer: 1000 } };
+  stock.daysInStock = 365;
+  records.vehicles.push({ ...records.vehicles[1], _id: new ObjectId(), stockNumber: 'HY1', rooftopName: 'South Morang Hyundai' });
+  const url = '/inventory/vehicles?status=all&rooftop=South%20Morang%20Cluster';
+  const response = await request(url);
+  assert.equal(response.status, 200, response.body.error);
+  assert.deepEqual(response.body.data.map(row => row.rooftopName).sort(), ['BYD South Morang', 'South Morang Hyundai']);
+  const byd = response.body.data.find(row => row.rooftopName === site);
+  assert.equal(byd.sourceTitle, '2025 BYD Seal Premium');
+  assert.equal(byd.advertisedPrice, 45000);
+  assert.equal(byd.vin, '6T9P01V97PANA4001');
+  assert.equal(byd.year, 2025);
+  assert.equal(byd.accumulatedHoldingCost, null);
+  stock.totalStockCost = 30000;
+  assert.equal((await request(url)).body.data.find(row => row.rooftopName === site).accumulatedHoldingCost, 2250);
+  user.allowedSites = [site];
+  assert.deepEqual((await request(url)).body.data.map(row => row.rooftopName), [site]);
+  const saved = await request('/leads', { method: 'POST', body: JSON.stringify({ name: 'Test', dealership_name: 'South Morang Cluster' }) });
+  assert.ok([400, 403].includes(saved.status));
+});
+
+test('customer history lists its trade-ins and approved allowance without exposing offers or another customer', async t => {
+  const { request, records } = await api(t);
+  const lead = records.leads[0], appraisal = new ObjectId(), date = '2026-12-02T10:00:00Z';
+  records.appraisals = [{ _id: appraisal, lead_id: String(lead._id), dealership: lead.dealership_name,
+    rego: 'TEST01', make: 'Toyota', model: 'Kluger', workflow_status: 'valued', valuation_state: 'approved', createdAt: date,
+    valuation: { amount_cents: 1000000 }, offers: [{ amount_cents: 1200000, notes: 'Private' }] },
+  { _id: new ObjectId(), dealership: lead.dealership_name, lead_id: String(records.leads[1]._id), rego: 'WRONG' }];
+  records.deals = [{ _id: new ObjectId(), dealership: lead.dealership_name, lead_id: String(lead._id),
+    appraisal_id: appraisal, status: 'registered', stockNumber: 'PURCHASE', createdAt: date }];
+  const history = await request(`/leads/${lead._id}/history`);
+  assert.equal(history.status, 200, history.body.error);
+  assert.equal(history.body.data.tradeIns.length, 1);
+  const [trade] = history.body.data.tradeIns;
+  assert.equal(trade.id, String(appraisal));
+  assert.equal(trade.allowanceCents, 1000000);
+  assert.equal(trade.deal.stockNumber, 'PURCHASE');
+  assert.equal(trade.offers, undefined);
+});
+
 test('HTTP lead mutations preserve the same view model and server-authored notes', async (t) => {
   const { request, records } = await api(t);
   const id = records.leads[0]._id;

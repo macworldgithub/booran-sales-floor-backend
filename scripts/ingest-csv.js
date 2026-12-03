@@ -102,6 +102,9 @@ function resolveRooftop(rawBranch, rawRooftopName) {
   const branch = String(rawBranch || '').trim();
   const clean = String(rawRooftopName || '').toLowerCase().replace(/[\s\-_]/g, '');
 
+  if (['bydsouthmorang', 'southmorangbyd'].includes(clean)) {
+    return { rooftopId: 'bydsouthmorang', rooftopName: 'BYD South Morang', branchCode: branch || '00', clusterId: 'cluster-hyundai-metro' };
+  }
   if (branch === '70' || clean.includes('southmorangkia')) {
     return {
       rooftopId: 'southmorangkia',

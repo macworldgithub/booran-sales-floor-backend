@@ -32,3 +32,15 @@ test('the default Hyundai video branding uses the official contact page without 
   const { html } = mediaViewer({ share_token: 'a'.repeat(64), size: 100, content_type: 'video/mp4', name: 'vehicle.mp4', branding });
   assert.ok(html.includes(`03 8432 3000 · <a href="${contactUrl}" rel="noreferrer">Contact the dealership</a>`));
 });
+
+test('BYD South Morang has its own dealership end-card details by default', t => {
+  const original = process.env.VIDEO_BRANDING_JSON;
+  delete process.env.VIDEO_BRANDING_JSON;
+  t.after(() => {
+    if (original === undefined) delete process.env.VIDEO_BRANDING_JSON;
+    else process.env.VIDEO_BRANDING_JSON = original;
+  });
+  const branding = videoBranding('BYD South Morang');
+  assert.deepEqual(branding, { name: 'BYD South Morang', phone: '03 8400 8400', contactUrl: 'https://www.booran.com.au/dealerships' });
+  assert.match(mediaViewer({ share_token: 'a'.repeat(64), size: 100, content_type: 'video/mp4', name: 'stock.mp4', branding }).html, /BYD South Morang/);
+});

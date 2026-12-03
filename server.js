@@ -142,13 +142,13 @@ const getWarrantyDb = async () => {
   return flwup.client ? flwup.client.db('booran_warranty') : flwup;
 };
 const stockDeals = async (req, key) => {
-  if (req.user.role === 'contractor') return [];
+  if (req.user.role === 'contractor' || Array.isArray(key) && !key.length) return [];
   // Stock availability is dealership-wide, even when the associated customer
   // and deal details are restricted to the consultant who owns them.
   const user = req.user.role === 'sales_consultant' ? { ...req.user, role: 'manager' } : req.user;
   const db = scopedDatabase(await getFlwupDb(), user, req.query.rooftop);
   return db.collection('deals').find({
-    stock_key: key ?? { $exists: true }, status: { $in: ['registered', 'completed'] },
+    stock_key: Array.isArray(key) ? { $in: key } : key ?? { $exists: true }, status: { $in: ['registered', 'completed'] },
   }, { projection: { _id: 0, stock_key: 1, status: 1 } }).toArray();
 };
 
@@ -557,6 +557,17 @@ router.get('/staff', async (req, res) => {
 
 // ─── INVENTORY & CAPITAL TRACKER ENDPOINTS (BOORAN_INVENTORY_TRACKER) ────────
 
+const inventoryListProjection = Object.fromEntries([
+  'stockNumber', 'rego', 'vin', 'make', 'model', 'year', 'variant', 'colour', 'body', 'transmission', 'fuel', 'odometer',
+  'category', 'status', 'advertisedPrice', 'vehicleCost', 'totalStockCost', 'potentialGross', 'dateInStock', 'daysInStock',
+  'stockExitedAt', 'availableOnlineAt', 'firstOnlineAt', 'dateAvailableOnline', 'agingBucket',
+  'rooftopId', 'rooftopName', 'branchCode', 'frontlineReady', 'isLiveOnWebsite', 'isPriceReviewRequired',
+  'heroPhoto', 'photos', 'listingUrl', 'salesperson', 'softHold', 'dealPending', 'insightUpdatedAt',
+  'holdingCostBreakdown.leads',
+  'holdingCostBreakdown.stockExitedAt', 'holdingCostBreakdown.leadDataCheckedAt',
+  ...['site', 'registration', 'title', 'vin', 'body', 'odometer', 'priceAud', 'buildDate'].map(key => `external.virtualyard.${key}`),
+].map(key => [key, 1]));
+
 router.get('/inventory/vehicles', async (req, res) => {
   try {
     const db = await getBooranDb(req);
@@ -564,22 +575,25 @@ router.get('/inventory/vehicles', async (req, res) => {
     if (!canViewCost(req.user) && options.sortBy === 'totalStockCost') delete options.sortBy;
     const { page, limit, skip, sort: sortOptions } = pageQuery(options, 'vehicles', 'daysInStock');
 
-    const dealRows = await stockDeals(req);
+    const status = options.status ?? (isAllLocations(options.rooftop) ? 'In Stock' : 'all');
+    const filterByDeal = ['In Stock', 'IN-STOCK', 'Deal Pending', 'Sold'].includes(status);
+    const dealRows = filterByDeal ? await stockDeals(req) : [];
     const deals = new Map(dealRows.filter(row => ObjectId.isValid(row.stock_key)).map(row => [new ObjectId(row.stock_key), row.status]));
-    const statusByStock = new Map(dealRows.map(row => [row.stock_key, row.status]));
-    const query = vehicleQuery({
-      ...options,
-      status: options.status ?? (isAllLocations(options.rooftop) ? 'In Stock' : 'all'),
-    }, new Date(), deals);
+    const query = vehicleQuery({ ...options, status }, new Date(), deals);
 
     const [vehicles, total] = await Promise.all([
-      db.collection('vehicles').find(query).sort(sortOptions).skip(skip).limit(limit).toArray(),
+      db.collection('vehicles').find(query, { projection: inventoryListProjection }).sort(sortOptions).skip(skip).limit(limit).toArray(),
       db.collection('vehicles').countDocuments(query),
     ]);
+    const [pageDeals, decorated] = await Promise.all([
+      filterByDeal ? dealRows : stockDeals(req, vehicles.map(vehicle => String(vehicle._id))),
+      vehicles.length ? getFlwupDb(req).then(crm => decorateVehicleEngagement(vehicles, crm)) : [],
+    ]);
+    const statusByStock = new Map(pageDeals.map(row => [row.stock_key, row.status]));
 
     res.json({
       success: true,
-      data: (await decorateVehicleEngagement(vehicles, await getFlwupDb(req))).map((vehicle) => visibleVehicle(vehicle, req.user, statusByStock.get(String(vehicle._id)))),
+      data: decorated.map(vehicle => visibleVehicle(vehicle, req.user, statusByStock.get(String(vehicle._id)))),
       pagination: {
         total,
         page,
