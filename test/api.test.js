@@ -792,7 +792,7 @@ test('the website form writes a customer-linked appraisal to its configured roof
   assert.equal(records.leads.length, 3);
   assert.equal(records.appraisals?.length || 0, 0);
 
-  const saved = await post(body);
+  const saved = await post(body, path + '?dryRun=false');
   assert.equal(saved.status, 201, saved.body.error);
   const appraisal = records.appraisals[0], customer = records.leads.at(-1);
   assert.equal(appraisal.dealership, 'South Morang Hyundai');
@@ -820,6 +820,96 @@ test('the website form writes a customer-linked appraisal to its configured roof
   assert.equal(records.appraisals[1].lead_id, String(customer._id));
   assert.equal((await post({ ...body, submissionId: 'website-0003', customer: { ...body.customer, name: 'Different Person' } })).status, 409);
   assert.equal(records.appraisals.length, 2);
+});
+
+test('partner v2 appraisals validate without writing, then persist the entire verified submission and private images once', async t => {
+  const secret = 'fixture-appraisal-form-key-at-least-32-characters';
+  tradeEnvironment(t, { APPRAISAL_FORM_WEBHOOK_SECRET: secret, APPRAISAL_FORM_WEBHOOK_DEALERSHIP: 'South Morang Hyundai' });
+  const { request, records, user, baseUrl, token } = await api(t);
+  const path = '/webhooks/appraisals', submissionId = 'completed-enquiry-1';
+  const headers = { cookie: '', authorization: `Bearer ${secret}`, 'Idempotency-Key': submissionId };
+  const at = '2026-01-01T00:00:00.000Z';
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==', 'base64');
+  const photos = [1, 2, 3].map(index => ({ id: `photo-${index}`, filename: `vehicle-${index}.png`, contentType: 'image/png', byteSize: png.length, createdAt: at }));
+  const consent = kind => ({ accepted: true, timestamp: at, version: `seller-${kind}-2026-11-v1` });
+  const body = { submissionId, schemaVersion: '2.0', source: 'south_morang_buyers', status: 'completed_verified', createdAt: at, completedAt: at,
+    customer: { name: 'Partner test seller', phone: '+61491623501', postcode: '0800' },
+    vehicle: { category: 'Trucks', condition: 'Not running', make: 'Example', model: 'Twelve', year: 2020, registration: 'TEST123',
+      description: 'Rear scratch\n<check bumper>', askingPrice: 0, odometer: 0, odometerUnit: 'km', currency: 'AUD' },
+    verification: { method: 'sms_link_possession', smsSentAt: at, verifiedAt: at },
+    consent: { enquiry: consent('enquiry'), completion: consent('completion') }, photos,
+  };
+  const upload = (photo, { bytes = png, offset = 0, dryRun = false, key = submissionId } = {}) => request(`${path}/${key}/photos/${photo.id}?byteSize=${photo.byteSize}&offset=${offset}&dryRun=${dryRun}`, {
+    method: 'PUT', headers: { ...headers, 'Idempotency-Key': key, 'content-type': photo.contentType }, body: bytes,
+  });
+  const post = (data = body, dryRun = false, overrides = {}) => request(`${path}?dryRun=${dryRun}`, { method: 'POST', headers: { ...headers, ...overrides }, body: JSON.stringify(data) });
+
+  for (const photo of photos) {
+    const response = await upload(photo, { dryRun: true });
+    assert.equal(response.status, 200, response.body.error);
+    assert.equal(response.body.data.dryRun, true);
+    photo.uploadId = response.body.data.uploadId;
+  }
+  const dry = await post(body, true);
+  assert.deepEqual(dry.body, { success: true, data: { valid: true, dryRun: true } });
+  assert.equal(records.partner_appraisal_photo_chunks?.length || 0, 0);
+  assert.equal(records.appraisals?.length || 0, 0);
+  assert.equal(records.leads.length, 3);
+  for (const category of ['Cars', 'Motorcycles', 'Caravans', 'Boats', 'Trucks', 'Jet skis', 'Other']) {
+    for (const condition of ['Excellent', 'Good', 'Fair', 'Not running']) {
+      const vehicle = { category, condition, make: 'Example', model: 'Little twelve', year: 2019, askingPrice: 30.25 };
+      const response = await post({ ...body, vehicle }, true);
+      assert.equal(response.status, 200, response.body.error);
+    }
+  }
+  assert.equal((await post(body, true, { 'Idempotency-Key': 'mismatch' })).body.errors[0].path, 'Idempotency-Key');
+  assert.equal((await post({ ...body, status: 'draft' })).body.errors[0].path, 'status');
+  assert.equal((await post({ ...body, photos: photos.slice(0, 2) })).body.errors[0].path, 'photos');
+  assert.equal((await post({ ...body, photos: [...photos, { ...photos[0], url: 'https://example.invalid/private-token' }] })).body.errors[0].code, 'unsupported_field');
+  assert.equal((await post({ ...body, consent: { ...body.consent, completion: { ...body.consent.completion, accepted: false } } })).body.errors[0].path, 'consent.completion.accepted');
+  assert.equal((await post()).body.errors[0].code, 'upload_incomplete');
+  assert.equal(records.leads.length, 3);
+  assert.equal((await upload({ ...photos[0], byteSize: 8388609 })).body.errors[0].path, 'byteSize');
+  assert.equal((await upload({ ...photos[0], contentType: 'image/svg+xml' })).status, 415);
+  assert.equal((await upload({ ...photos[0], contentType: 'image/jpeg' })).status, 422);
+
+  for (const photo of photos) {
+    const response = await upload(photo);
+    assert.equal(response.status, 200, response.body.error);
+    assert.equal(response.body.data.uploadId, photo.uploadId);
+  }
+  const changed = Buffer.from(png);
+  changed[changed.length - 1] ^= 1;
+  assert.equal((await upload(photos[0], { bytes: changed })).status, 409);
+  const other = await upload(photos[0], { key: 'other-submission' });
+  assert.equal((await post({ ...body, photos: [{ ...photos[0], uploadId: other.body.data.uploadId }, ...photos.slice(1)] })).body.errors[0].code, 'upload_mismatch');
+  const saved = await post();
+  assert.equal(saved.status, 201, saved.body.error);
+  const appraisal = records.appraisals[0], appraisalId = String(appraisal._id);
+  assert.deepEqual(saved.body.data, { submissionId, appraisalId, created: true });
+  assert.equal(appraisal.vehicle_type, 'truck');
+  assert.equal(appraisal.odometer, 0);
+  assert.deepEqual(appraisal.partner_submission, body);
+  assert.equal(records.leads.at(-1).customer_postcode, '0800');
+  assert.equal(records.leads.length, 4);
+  assert.equal(records.partner_appraisal_photo_chunks.filter(row => row.appraisalId === appraisalId && !row.expiresAt).length, 3);
+  const repeated = await post();
+  assert.equal(repeated.status, 200);
+  assert.deepEqual(repeated.body.data, { submissionId, appraisalId, created: false });
+  assert.equal((await post({ ...body, vehicle: { ...body.vehicle, askingPrice: 950.25 } })).status, 409);
+  assert.equal(records.appraisals.length, 1);
+  assert.equal(records.leads.length, 4);
+  assert.equal((await upload(photos[0])).status, 200);
+  assert.equal(records.partner_appraisal_photo_chunks.length, 4);
+
+  const url = `/appraisals/${appraisalId}/partner-photos/${photos[0].id}`;
+  assert.equal((await request(url, { headers: { cookie: '' } })).status, 401);
+  const picture = await fetch(baseUrl + url, { headers: { cookie: `booran_session=${token}` } });
+  assert.equal(picture.headers.get('content-type'), 'image/png');
+  assert.equal(picture.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual(Buffer.from(await picture.arrayBuffer()), png);
+  user.site = 'Booran Cheltenham';
+  assert.equal((await request(url)).status, 404);
 });
 test('trade customer links protect private photos and submit once into the valuation queue', async t => {
   tradeEnvironment(t,{TRADE_IN_SEND_ENABLED:'false'});
@@ -2091,8 +2181,9 @@ function fixtureDb(records) {
           }
           for (const [key, value] of Object.entries(update.$addToSet || {})) row[key] = [...new Set([...(row[key] || []), ...(value.$each || [value])])];
           for (const [key, value] of Object.entries(update.$push || {})) (row[key] ||= []).push(value);
+          for (const key of Object.keys(update.$unset || {})) delete row[key];
         }
-        return { modifiedCount: matchesQuery.length };
+        return { matchedCount: matchesQuery.length, modifiedCount: matchesQuery.length };
       },
       async bulkWrite(operations) {
         let upsertedCount = 0;

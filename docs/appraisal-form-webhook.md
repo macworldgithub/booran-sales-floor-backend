@@ -1,5 +1,7 @@
 # Good Showroom appraisal form webhook
 
+For verified South Morang Buyers submissions with photos, use the [v2 integration contract](partner-appraisal-v2.md). The original format below remains available to existing form senders.
+
 Send a request from your form provider or application server each time a customer submits the appraisal form. The submission appears under **Appraisals & Wholesale → Appraisals** at **South Morang Hyundai**, with status **Ready**. Staff can search by the form submission ID. Good Showroom links an unambiguous existing customer or creates an unassigned Customer 360 record. Staff review the appraisal before valuation.
 
 ## Endpoint and authentication

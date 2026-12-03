@@ -116,13 +116,16 @@ app.use((req, res, next) => {
 });
 const usualJson = express.json({ limit: '100kb' });
 const quoteJson = express.json({ limit: '2300kb' });
-app.use((req, res, next) => (req.method === 'POST' && /^\/(?:api\/)?inventory\/vehicles\/[a-f0-9]{24}\/quotes\/?$/i.test(req.path) ? quoteJson : usualJson)(req, res, next));
+const partnerPhotoUpload = req => req.method === 'PUT' && /^\/(?:api\/)?webhooks\/appraisals\/[^/]+\/photos\/[^/]+\/?$/i.test(req.path);
+app.use((req, res, next) => partnerPhotoUpload(req) ? next()
+  : (req.method === 'POST' && /^\/(?:api\/)?inventory\/vehicles\/[a-f0-9]{24}\/quotes\/?$/i.test(req.path) ? quoteJson : usualJson)(req, res, next));
 app.use((req, res, next) => {
   if (['POST', 'PATCH', 'PUT'].includes(req.method)) {
     if (req.method === 'POST' && req.is('text/csv') && [virtualyardCsvPath, `/api${virtualyardCsvPath}`].includes(req.path)) return next();
     if (req.method === 'PUT' && /^\/(api\/)?leads\/[^/]+\/media\/[^/]+\/content$/.test(req.path)) return next();
     if (req.method === 'PUT' && /^\/(api\/)?public\/trade-ins\/[^/]+\/photos\/[^/]+\/content$/.test(req.path)) return next();
     if (req.method === 'PUT' && /^\/(api\/)?deliveries\/[^/]+\/accessories\/[^/]+\/proof$/.test(req.path)) return next();
+    if (partnerPhotoUpload(req)) return next();
     if (req.body === undefined && !req.headers['content-length'] && !req.headers['transfer-encoding']) req.body = {};
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) return res.status(400).json({ success: false, error: 'The request body must be a JSON object.' });
   }
