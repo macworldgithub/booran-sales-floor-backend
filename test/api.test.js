@@ -221,11 +221,14 @@ test('Dealer Principal dashboards and drilldowns isolate sites and financial dat
     {_id:new ObjectId(),dealership:'Booran Cheltenham',lead_id:String(records.leads[2]._id),status:'completed',completed_at:at,gross_cents:99999900},
   ];
   let response = await request('/dp/dashboard'); assert.equal(response.status,200,response.body.error);
+  const cachedReports = require('../lib/dp/report').cache, reportsBeforeDrilldown = cachedReports.size;
   assert.equal(response.body.data.sales.units,1); assert.equal(response.body.data.sales.grossCents,123400);
   assert.equal(response.body.data._rows,undefined); assert.ok(!JSON.stringify(response.body).includes('99999900'));
   assert.equal((await request('/dp/dashboard?rooftop=Booran%20Cheltenham')).status,403);
   assert.equal((await request('/dp/drilldown?kind=sales&site=Booran%20Cheltenham')).status,403);
   assert.equal((await request('/dp/drilldown?kind=sales')).body.pagination.total,1);
+  assert.equal((await request('/dp/drilldown?kind=sales&page=1&limit=5&search=unknown')).status,200);
+  assert.equal(cachedReports.size,reportsBeforeDrilldown,'presentation filters reuse the same scoped report');
   for(const role of ['sales_consultant','contractor']) {user.role=role;assert.equal((await request('/dp/dashboard')).status,403);assert.equal((await request('/dp/drilldown?kind=inventory')).status,403);assert.equal((await request('/dp/sales/import',{method:'POST',body:'{"records":[]}'})).status,403);}
 });
 
@@ -4009,6 +4012,32 @@ test('daily traffic enforces salesperson ownership across messages, tasks, prior
  assert.equal((await request('/daily-traffic/actions?member='+foreign.owner_id)).status,404);
  assert.equal((await request('/daily-traffic/queue?kind=unassigned')).status,403);
  user.role='contractor';assert.equal((await request('/daily-traffic')).status,403);assert.equal((await request('/daily-traffic/customers')).status,403);
+});
+
+test('Today SLA queues agree with Pulse while leaving the full report unloaded', async t => {
+  const { request, records, user } = await api(t);
+  const now = Date.now(), site = records.leads[0].dealership_name;
+  const minutesAgo = value => new Date(now - value * 60000).toISOString();
+  const lead = (name, extra) => ({ _id: new ObjectId(), customer_name: name, dealership_name: site,
+    status: 'new_lead', created_at: minutesAgo(120), owner_id: String(user._id), ...extra });
+  const overdue = lead('Needs first contact', { owner_id: null });
+  const called = lead('Already called', { crm_contacts: [{ kind: 'call_attempt', at: minutesAgo(60) }] });
+  const texted = lead('Already texted', {});
+  const legacy = lead('Legacy contact', { first_contact_at: minutesAgo(60) });
+  const automated = lead('Only automated text', {});
+  const old = lead('Old opportunity', { created_at: '2020-01-01T00:00:00Z' });
+  records.leads.splice(0, records.leads.length, overdue, called, texted, legacy, automated, old);
+  records.customer_messages = [texted, automated].map((row, index) => ({ _id: new ObjectId(), lead_id: String(row._id),
+    dealership_name: site, direction: 'outbound', status: 'delivered', created_at: minutesAgo(55),
+    user_id: index ? 'trade-in-automation' : String(user._id) }));
+  const today = await request('/daily-traffic/queue?kind=overdue');
+  assert.equal(today.status, 200, today.body.error);
+  assert.equal((records.crm_report_snapshots || []).length, 0);
+  const pulse = await request('/crm/report/leads?filter=overdue');
+  assert.equal(pulse.status, 200, pulse.body.error);
+  const pulseSla = pulse.body.data.filter(row => row.firstResponse.breached).map(row => row.lead.name).sort();
+  assert.deepEqual(today.body.data.map(row => row.lead.name).sort(), ['Needs first contact', 'Only automated text']);
+  assert.deepEqual(today.body.data.map(row => row.lead.name).sort(), pulseSla);
 });
 
 test('prospect previews carry the latest three notes and the next scoped appointment in the list response', async t => {
