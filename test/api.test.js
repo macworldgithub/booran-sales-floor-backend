@@ -3968,6 +3968,52 @@ test('after-hours Call Connect leads roll into next-day new customers and enter 
   assert.equal((await traffic('/customers', '2026-11-22')).body.pagination.total, 0);
 });
 
+test('SMHY overnight leads are withheld from manager queues and assignment until they enter the next workday', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-04T07:10:00Z') });
+  const { request, records, user } = await api(t);
+  const site = 'South Morang Hyundai', rooftop = encodeURIComponent(site);
+  records.sessions[0].expiresAt = new Date('2026-12-07T00:00:00Z');
+  const rep = { _id: new ObjectId(), name: 'Test assignee', active: true, role: 'sales_consultant', site };
+  records.users.push(rep);
+  const fixture = { dealership_name: site, status: 'new_lead', owner_id: null };
+  const website = { ...fixture, _id: new ObjectId(), source: 'Inbound Email', created_at: '2026-12-04T06:45:00Z',
+    sales_floor_received_at: new Date('2026-12-04T07:05:00Z') };
+  const dealerSocket = { ...fixture, _id: new ObjectId(), source: 'DealerSocket', source_created_at: '2026-12-04T07:08:00.000Z' };
+  const walkIn = { ...fixture, _id: new ObjectId(), source: 'Walk-in Showroom', created_at: '2026-12-04T07:07:00Z' };
+  records.leads.push(website, dealerSocket, walkIn);
+  const path = `/leads?status=new_lead&assignment=unassigned&rooftop=${rooftop}`;
+  const assign = id => request(`/leads/${id}/assignment`, { method: 'PATCH', body: JSON.stringify({ assigneeId: String(rep._id), expectedOwnerId: null }) });
+  const customers = day => `/daily-traffic/customers?date=${day}&rooftop=${rooftop}`;
+  const ids = response => response.body.data.map(row => row.id).sort();
+  assert.deepEqual(ids(await request(path)), [String(walkIn._id)]);
+  assert.deepEqual(ids(await request(customers('2026-12-04'))), [String(walkIn._id)]);
+  assert.equal((await assign(website._id)).status, 404);
+  assert.equal(website.owner_id, null);
+  const captured = await request('/leads', { method: 'POST', body: JSON.stringify({ dealership: site, source: 'Phone', name: 'Evening phone enquiry', owner_name: user.name }) });
+  assert.equal(captured.status, 201, captured.body.error);
+  assert.equal(captured.body.data.owner_id, null);
+  const created = captured.body.data.id;
+
+  t.mock.timers.setTime(Date.parse('2026-12-04T13:00:59.999Z'));
+  assert.deepEqual(ids(await request(path)), [String(walkIn._id)]);
+  assert.deepEqual(ids(await request(customers('2026-12-05'))), []);
+  t.mock.timers.setTime(Date.parse('2026-12-04T13:01:00.000Z'));
+  assert.deepEqual(ids(await request(path)), [String(website._id), String(dealerSocket._id), String(walkIn._id), created].sort());
+  assert.deepEqual(ids(await request(customers('2026-12-05'))), [String(website._id), String(dealerSocket._id), created].sort());
+  const oversight = await request(`/daily-oversight?queuePage=1&rooftop=${rooftop}`);
+  assert.equal(oversight.status, 200, oversight.body.error);
+  assert.equal(oversight.body.data.dailyNew.total, 3);
+
+  assert.equal((await assign(website._id)).status, 200);
+  t.mock.timers.setTime(Date.parse('2026-12-04T13:01:06Z'));
+  const diary = day => request(`/daily-traffic/diary?date=${day}&member=${rep._id}&rooftop=${rooftop}`);
+  assert.deepEqual((await diary('2026-12-05')).body.data.map(row => [row.leadId,row.memberId]), [[String(website._id),String(rep._id)]]);
+  t.mock.timers.setTime(Date.parse('2026-12-05T14:00:00Z'));
+  assert.equal((await assign(dealerSocket._id)).status, 200);
+  assert.deepEqual(ids(await request(customers('2026-12-06'))), []);
+  assert.deepEqual((await diary('2026-12-06')).body.data.map(row => row.leadId), [String(dealerSocket._id)]);
+});
+
 test('daily traffic summary and missing-action drills share unique workday coverage and exact scoped priority counts',async t=>{
  const {request,records,user}=await api(t),{dayKey}=require('../lib/followup-policy'),date=dayKey(),at=new Date(Date.now()-60000).toISOString();
  const lead=records.leads[0];Object.assign(lead,{owner_id:String(user._id),created_at:at,diary_entries:[{date:at,author_id:String(user._id),note:'Spoke with customer'}]});

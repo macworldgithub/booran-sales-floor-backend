@@ -30,6 +30,26 @@ test('Call Connect rollover starts at 6:15 pm in Melbourne under either UTC offs
  }
 });
 
+test('SMHY inbound availability honours receipt time and releases at 12:01 am Melbourne time in both seasons', () => {
+ const {inboundReleaseAt,inboundHoldQuery}=require('../lib/inbound-lead-workday');
+ const lead={dealership_name:'South Morang Hyundai',source:'Inbound Email',created_at:'2026-11-20T02:00:00Z'};
+ for (const [evening,release] of [
+  ['2026-12-04T07:05:00Z','2026-12-04T13:01:00Z'],
+  ['2027-07-11T08:05:00Z','2027-07-11T14:01:00Z'],
+ ]) {
+  const cutoff=Date.parse(evening),available=Date.parse(release);
+  assert.equal(inboundReleaseAt({...lead,sales_floor_received_at:new Date(cutoff-1)}),null);
+  assert.equal(inboundReleaseAt({...lead,sales_floor_received_at:evening}),available);
+  assert.equal(inboundReleaseAt({...lead,sales_floor_received_at:new Date(available-60000)}),null);
+  assert.equal(inboundHoldQuery(new Date(cutoff-1)),null);
+  assert.ok(inboundHoldQuery(new Date(cutoff)));
+  assert.ok(inboundHoldQuery(new Date(available-1)));
+  assert.equal(inboundHoldQuery(new Date(available)),null);
+  assert.equal(inboundReleaseAt({...lead,source:'Walk-in Showroom',sales_floor_received_at:evening}),null);
+  assert.equal(inboundReleaseAt({...lead,dealership_name:'BYD South Morang',sales_floor_received_at:evening}),null);
+ }
+});
+
 test('approved Lost prospects leave active targets and have a unique daily loss count attributed to their salesperson',()=>{
  const data=input(); Object.assign(data.leads[0],{status:'lost',lost_at:at,loss_review:{status:'approved',reviewed_at:at}});
  data.tasks.push({_id:'closed-task',lead_id:'a1',assignee_id:'a',status:'open',due_at:at,createdAt:at});
