@@ -168,14 +168,19 @@ test('an incoming prospect with the same phone-derived ID can be kept without ov
   const prospect = { dealership: site, phone: '0412345678', name: 'Original buyer', email: 'original@example.test' };
   const created = await post('/prospects', prospect);
   assert.equal(created.status, 201, created.body.error);
+  assert.match(created.body.data.sales_floor_received_at, /Z$/);
   assert.equal((await post('/prospects', { ...prospect, name: 'Preferred buyer name', email: 'incoming@example.test' })).status, 409);
   const review = (await request('/merge-requests')).body.data[0], candidateId = created.body.data._id;
+  const incomingArrival = review.incoming.sales_floor_received_at;
+  assert.match(incomingArrival, /Z$/);
   assert.equal(review.incoming._id, candidateId);
   assert.notEqual(review.incomingSurvivorId, candidateId);
   const merged = await post(`/merge-requests/${review.id}/resolve`, { primaryId: review.incomingSurvivorId, candidateId, keepIncoming: true,
     confirmed: true, expectedUpdatedAt: review.updatedAt, reviewVersion: review.reviewVersion });
   assert.equal(merged.status, 200, merged.body.error);
   assert.equal(merged.body.data.name, 'Preferred buyer name');
+  assert.equal(merged.body.data.sales_floor_received_at, incomingArrival);
+  assert.equal(merged.body.data.source_refs[0].sales_floor_received_at, created.body.data.sales_floor_received_at);
   assert.equal(merged.body.data.email, 'incoming@example.test');
   assert.deepEqual(merged.body.data.alternate_emails, ['original@example.test']);
   assert.equal(records.leads.find(lead => String(lead._id) === candidateId).merged_into, review.incomingSurvivorId);
@@ -1169,10 +1174,46 @@ test('allocation alerts are private, readable once, and refreshed by genuine rea
   assert.equal((await feed()).pagination.total, 0, 'unassigning clears the previous recipient’s unread alert');
 });
 
+test('Nextgate records the first Sales Floor receipt without replacing original enquiry time or backfilling older leads', async t => {
+  const { request, records } = await api(t);
+  const { importCustomers } = require('../lib/nexgate-sync');
+  const seller = require('../lib/nexgate-client').DEALERSHIPS.find(([name]) => name === 'South Morang Hyundai')[1];
+  const database = fixtureDb(records);
+  const sourceDate = '2026-01-01T11:02:18.267Z';
+  const customer = { id: 'arrival-audit', firstName: 'Synthetic', lastName: 'Buyer', mobilePhone: '0491570086',
+    lead: { id: 'first-arrival', leadCreatedDate: sourceDate, leadSource: 'carsales', stage: 'new' } };
+  const before = Date.now();
+  assert.equal((await importCustomers(database, seller, [customer])).inserted, 1);
+  const row = records.leads.at(-1);
+  const firstReceipt = row.sales_floor_received_at.toISOString();
+  assert.ok(Date.parse(firstReceipt) >= before);
+  assert.equal(row.created_at, sourceDate);
+  const read = () => request(`/leads/${row._id}`);
+  const loaded = await read();
+  assert.equal(loaded.body.data.sales_floor_received_at, firstReceipt);
+  assert.equal(loaded.body.data.created_at, sourceDate);
+  const listed = await request('/leads?dealership=South%20Morang%20Hyundai');
+  assert.equal(listed.body.data[0].sales_floor_received_at, firstReceipt);
+
+  customer.lead.stage = 'contacted';
+  assert.equal((await importCustomers(database, seller, [customer])).inserted, 0);
+  assert.equal(row.nexgate.stage, 'contacted');
+  assert.equal((await read()).body.data.sales_floor_received_at, firstReceipt);
+
+  delete row.sales_floor_received_at;
+  await importCustomers(database, seller, [customer]);
+  assert.equal((await read()).body.data.sales_floor_received_at, undefined);
+});
+
 test('imported Nextgate and DealerSocket identities attach once; conflicting identities request manager review', async () => {
-  const {createUniqueLead}=require('../lib/lead-identity'),records={},db=fixtureDb(records),primary={_id:new ObjectId(),dealership_name:'South Morang Hyundai',source:'Nexgate',customer_name:'Alex Example',customer_phone:'0412345678',customer_email:'alex@example.test',status:'following_up',owner_id:'salesperson',created_at:'2026-01-01T00:00:00Z'};
+  const {createUniqueLead,refreshSourceAlias}=require('../lib/lead-identity'),records={},db=fixtureDb(records),primary={_id:new ObjectId(),dealership_name:'South Morang Hyundai',source:'Nexgate',customer_name:'Alex Example',customer_phone:'0412345678',customer_email:'alex@example.test',status:'following_up',owner_id:'salesperson',created_at:'2026-01-01T00:00:00Z'};
   records.leads=[primary];const incoming={...primary,_id:new ObjectId(),source:'DealerSocket',deal_id:'socket-fixture',customer_phone:'+61412345678',notes:'Source details'};
   let result=await createUniqueLead(db,incoming,{name:'Fixture importer'},true);assert.equal(result.attached,true);assert.equal(records.leads.length,1);assert.equal(result.lead.owner_id,'salesperson');assert.equal(result.lead.source_refs[0].source,'DealerSocket');
+  const linkedReceipt = result.lead.source_refs[0].sales_floor_received_at;
+  assert.ok(linkedReceipt instanceof Date);
+  await refreshSourceAlias(db, String(primary._id), { ...incoming, sms_campaign: { stage: 'contacted' } });
+  assert.equal(records.leads[0].source_refs[0].sales_floor_received_at, linkedReceipt);
+  assert.equal(records.leads[0].sales_floor_received_at, undefined);
   const diaryCount=result.lead.diary_entries.length;result=await createUniqueLead(db,incoming,{name:'Fixture importer'},true);assert.equal(result.lead.diary_entries.length,diaryCount);
   await assert.rejects(createUniqueLead(db,{...incoming,dealership_name:'South Morang Kia'},{name:'Fixture importer'},true),{status:409},'a source alias cannot disclose or move another dealership customer');
   result=await createUniqueLead(db,{...incoming,_id:new ObjectId(),customer_name:'Another Person'},{name:'Fixture importer'},true);assert.equal(result.duplicate,true);assert.equal(records.leads.length,1);
