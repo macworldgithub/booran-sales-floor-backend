@@ -57,7 +57,7 @@
       "required": ["enquiry", "completion"],
       "properties": { "enquiry": { "$ref": "#/$defs/consent" }, "completion": { "$ref": "#/$defs/consent" } }
     },
-    "photos": { "type": "array", "minItems": 3, "maxItems": 12, "items": { "$ref": "#/$defs/photo" } }
+    "photos": { "type": "array", "minItems": 8, "maxItems": 12, "items": { "$ref": "#/$defs/photo" } }
   },
   "$defs": {
     "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$" },
@@ -79,7 +79,8 @@
         "filename": { "type": "string", "minLength": 1, "maxLength": 180, "pattern": "^[^/\\\\]+$" },
         "contentType": { "enum": ["image/jpeg", "image/png", "image/webp"] },
         "byteSize": { "type": "integer", "minimum": 1, "maximum": 8388608 },
-        "createdAt": { "$ref": "#/$defs/utc" }
+        "createdAt": { "$ref": "#/$defs/utc" },
+        "section": { "enum": ["front", "right", "rear", "left", "interior", "odometer", "damage", "tyres"] }
       }
     },
     "receipt": {

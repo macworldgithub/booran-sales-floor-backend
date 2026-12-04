@@ -828,6 +828,11 @@ test('trade AI stores photo findings and returns a note summary for review', asy
   const originalFetch = global.fetch;
   const calls = [];
   t.mock.method(global, 'fetch', async (url, options) => {
+    if (url === 'https://api.openai.com/v1/audio/transcriptions') {
+      assert.equal(options.body.get('model'), 'gpt-transcribe');
+      assert.equal(options.body.get('file').type, 'audio/webm');
+      return Response.json({ text: 'Customer reported a scratch.' });
+    }
     if (url !== 'https://api.openai.com/v1/responses') return originalFetch(url, options);
     const payload = JSON.parse(options.body);
     assert.equal(payload.store, false);
@@ -848,6 +853,49 @@ test('trade AI stores photo findings and returns a note summary for review', asy
   assert.equal((await post('damage-suggestion', { photoId: String(id) })).status, 200);
   assert.equal((await post('summarise-notes', { notes: 'Customer mentioned a scratch.' })).body.data.summary, 'Customer reported a scratch.');
   assert.equal(calls.length, 2);
+  const dictate = body => request(`/leads/${lead._id}/appraisals/dictation?format=webm`, { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body });
+  assert.equal((await dictate(Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), Buffer.alloc(8)]))).body.data.transcript, 'Customer reported a scratch.');
+  assert.equal((await dictate(Buffer.from('invalid audio'))).status, 400);
+});
+
+test('trade evidence gates valuation, enriches a draft, and preserves staff photo reviews', async t => {
+  tradeEnvironment(t, { OPENAI_API_KEY: 'test-only' });
+  const infoagent = require('../lib/infoagent');
+  const report = { result: { responseCode: 'SUCCESS' }, otherProduct: { score: 0 } };
+  t.mock.method(infoagent, 'isConfigured', () => true);
+  t.mock.method(infoagent, 'lookupByVin', async () => ({ vin: 'WBAJB510X0BX12345',
+    vehicle_report: report, vehicle_specifications: { ccRating: 2993 } }));
+  const storage = { readRange: async () => Buffer.from([255, 216, 255, 217]) };
+  const { app, request, records, user } = await api(t, { storage });
+  const lead = records.leads[0], id = new ObjectId(), leadId = String(lead._id);
+  const sections = require('../lib/trade-evidence').TRADE_VIEWS;
+  const appraisal = { _id: id, lead_id: leadId, dealership: lead.dealership_name, owner_id: String(user._id),
+    vin: 'WBAJB510X0BX12345', workflow_status: 'draft', revision: 0, inspection: [],
+    trade_review: { vehicle: 'pending', photos: 'needs_photos' }, trade_review_due_at: new Date() };
+  records.appraisals = [appraisal];
+  records.message_media = sections.map((section, index) => ({ _id: new ObjectId(), lead_id: leadId, dealership_name: lead.dealership_name,
+    section, name: section + '.jpg', purpose: 'inspection', visibility: 'private', status: 'ready',
+    content_type: 'image/jpeg', photo_hash: String(index), inspection_ai: { condition: 'damage', notes: 'Wear visible.' } }));
+  const root = `/appraisals/${id}`;
+  const post = (path, body) => request(root + path, { method: 'POST', body: JSON.stringify(body) });
+  assert.equal((await post('/valuation', { revision: 0, amountCents: 2000000 })).status, 409);
+  for (const photo of records.message_media) {
+    const response = await post('/inspection-photos', { revision: appraisal.revision, section: photo.section, photoId: String(photo._id) });
+    assert.equal(response.status, 200, response.body.error);
+  }
+  assert.equal((await post('/valuation', { revision: appraisal.revision, amountCents: 2000000 })).status, 409);
+  const assessment = await post('/photo-assessment', { revision: appraisal.revision, photoId: String(records.message_media[0]._id),
+    condition: 'clear', notes: 'Marks were reflections.' });
+  assert.equal(assessment.status, 200, assessment.body.error);
+  await app.locals.tradeEvidence.sweep();
+  assert.deepEqual(appraisal.vehicle_report, report);
+  assert.equal(appraisal.trade_review.photos, 'complete');
+  assert.equal(appraisal.trade_photo_findings.length, 8);
+  assert.equal(appraisal.trade_photo_reviews[0].condition, 'clear');
+  const valuation = await post('/valuation', { revision: appraisal.revision, amountCents: 2000000 });
+  assert.equal(valuation.status, 200, valuation.body.error);
+  assert.equal(valuation.body.data.vehicle_report, undefined);
+  assert.equal(valuation.body.data.vehicle_specifications.ccRating, 2993);
 });
 
 test('the website form writes a customer-linked appraisal to its configured rooftop and is safe to retry', async t => {
@@ -873,7 +921,7 @@ test('the website form writes a customer-linked appraisal to its configured roof
   const appraisal = records.appraisals[0], customer = records.leads.at(-1);
   assert.equal(appraisal.dealership, 'South Morang Hyundai');
   assert.equal(appraisal.lead_id, String(customer._id));
-  assert.equal(appraisal.workflow_status, 'ready');
+  assert.equal(appraisal.workflow_status, 'draft');
   assert.equal(appraisal.submitted_for_valuation_at, undefined);
   assert.equal(appraisal.rego, 'TEST01');
   assert.equal(customer.owner_name, 'Unassigned');
@@ -906,7 +954,7 @@ test('partner v2 appraisals validate without writing, then persist the entire ve
   const headers = { cookie: '', authorization: `Bearer ${secret}`, 'Idempotency-Key': submissionId };
   const at = '2026-01-01T00:00:00.000Z';
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==', 'base64');
-  const photos = [1, 2, 3].map(index => ({ id: `photo-${index}`, filename: `vehicle-${index}.png`, contentType: 'image/png', byteSize: png.length, createdAt: at }));
+  const photos = require('../lib/trade-in-opportunities').SECTIONS.map((section, index) => ({ id: `photo-${index}`, filename: `vehicle-${index}.png`, contentType: 'image/png', byteSize: png.length, createdAt: at, section }));
   const consent = kind => ({ accepted: true, timestamp: at, version: `seller-${kind}-2026-11-v1` });
   const body = { submissionId, schemaVersion: '2.0', source: 'south_morang_buyers', status: 'completed_verified', createdAt: at, completedAt: at,
     customer: { name: 'Partner test seller', phone: '+61491623501', postcode: '0800' },
@@ -915,7 +963,7 @@ test('partner v2 appraisals validate without writing, then persist the entire ve
     verification: { method: 'sms_link_possession', smsSentAt: at, verifiedAt: at },
     consent: { enquiry: consent('enquiry'), completion: consent('completion') }, photos,
   };
-  const upload = (photo, { bytes = png, offset = 0, dryRun = false, key = submissionId } = {}) => request(`${path}/${key}/photos/${photo.id}?byteSize=${photo.byteSize}&offset=${offset}&dryRun=${dryRun}`, {
+  const upload = (photo, { bytes = Buffer.concat([png.subarray(0, -1), Buffer.from([Number(photo.id.slice('photo-'.length))])]), offset = 0, dryRun = false, key = submissionId } = {}) => request(`${path}/${key}/photos/${photo.id}?byteSize=${photo.byteSize}&offset=${offset}&dryRun=${dryRun}`, {
     method: 'PUT', headers: { ...headers, 'Idempotency-Key': key, 'content-type': photo.contentType }, body: bytes,
   });
   const post = (data = body, dryRun = false, overrides = {}) => request(`${path}?dryRun=${dryRun}`, { method: 'POST', headers: { ...headers, ...overrides }, body: JSON.stringify(data) });
@@ -940,10 +988,11 @@ test('partner v2 appraisals validate without writing, then persist the entire ve
   }
   assert.equal((await post(body, true, { 'Idempotency-Key': 'mismatch' })).body.errors[0].path, 'Idempotency-Key');
   assert.equal((await post({ ...body, status: 'draft' })).body.errors[0].path, 'status');
-  assert.equal((await post({ ...body, photos: photos.slice(0, 2) })).body.errors[0].path, 'photos');
+  assert.equal((await post({ ...body, photos: photos.slice(0, 7) })).body.errors[0].path, 'photos');
   assert.equal((await post({ ...body, photos: [...photos, { ...photos[0], url: 'https://example.invalid/private-token' }] })).body.errors[0].code, 'unsupported_field');
   assert.equal((await post({ ...body, consent: { ...body.consent, completion: { ...body.consent.completion, accepted: false } } })).body.errors[0].path, 'consent.completion.accepted');
   assert.equal((await post()).body.errors[0].code, 'upload_incomplete');
+  assert.equal((await post({ ...body, photos: photos.slice(0, 7) }, true)).status, 400);
   assert.equal(records.leads.length, 3);
   assert.equal((await upload({ ...photos[0], byteSize: 8388609 })).body.errors[0].path, 'byteSize');
   assert.equal((await upload({ ...photos[0], contentType: 'image/svg+xml' })).status, 415);
@@ -968,7 +1017,7 @@ test('partner v2 appraisals validate without writing, then persist the entire ve
   assert.deepEqual(appraisal.partner_submission, body);
   assert.equal(records.leads.at(-1).customer_postcode, '0800');
   assert.equal(records.leads.length, 4);
-  assert.equal(records.partner_appraisal_photo_chunks.filter(row => row.appraisalId === appraisalId && !row.expiresAt).length, 3);
+  assert.equal(records.partner_appraisal_photo_chunks.filter(row => row.appraisalId === appraisalId && !row.expiresAt).length, 8);
   const repeated = await post();
   assert.equal(repeated.status, 200);
   assert.deepEqual(repeated.body.data, { submissionId, appraisalId, created: false });
@@ -976,14 +1025,14 @@ test('partner v2 appraisals validate without writing, then persist the entire ve
   assert.equal(records.appraisals.length, 1);
   assert.equal(records.leads.length, 4);
   assert.equal((await upload(photos[0])).status, 200);
-  assert.equal(records.partner_appraisal_photo_chunks.length, 4);
+  assert.equal(records.partner_appraisal_photo_chunks.length, 9);
 
   const url = `/appraisals/${appraisalId}/partner-photos/${photos[0].id}`;
   assert.equal((await request(url, { headers: { cookie: '' } })).status, 401);
   const picture = await fetch(baseUrl + url, { headers: { cookie: `booran_session=${token}` } });
   assert.equal(picture.headers.get('content-type'), 'image/png');
   assert.equal(picture.headers.get('cache-control'), 'private, no-store');
-  assert.deepEqual(Buffer.from(await picture.arrayBuffer()), png);
+  assert.deepEqual(Buffer.from(await picture.arrayBuffer()), Buffer.concat([png.subarray(0, -1), Buffer.from([0])]));
   user.site = 'Booran Cheltenham';
   assert.equal((await request(url)).status, 404);
 });

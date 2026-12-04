@@ -31,6 +31,7 @@ const { installDealerSocketDms } = require('./lib/dealersocket-dms');
 const { installAppraisalCentre } = require('./lib/appraisal-centre');
 const { installAppraisalFormWebhook } = require('./lib/appraisal-form-webhook');
 const { createTradeInService, installTradeInManagement, installPublicTradeIn } = require('./lib/trade-in-opportunities');
+const { createTradeEvidenceService } = require('./lib/trade-evidence');
 const { createValuationService, installPublicValuations } = require('./lib/trade-valuations');
 const { installSitePresence } = require('./lib/site-presence');
 const { installProspects, businessId } = require('./lib/prospects');
@@ -117,7 +118,8 @@ app.use((req, res, next) => {
 const usualJson = express.json({ limit: '100kb' });
 const quoteJson = express.json({ limit: '2300kb' });
 const partnerPhotoUpload = req => req.method === 'PUT' && /^\/(?:api\/)?webhooks\/appraisals\/[^/]+\/photos\/[^/]+\/?$/i.test(req.path);
-app.use((req, res, next) => partnerPhotoUpload(req) ? next()
+const tradeDictation = req => req.method === 'PUT' && /^\/(?:api\/)?leads\/[^/]+\/appraisals\/dictation\/?$/i.test(req.path);
+app.use((req, res, next) => partnerPhotoUpload(req) || tradeDictation(req) ? next()
   : (req.method === 'POST' && /^\/(?:api\/)?inventory\/vehicles\/[a-f0-9]{24}\/quotes\/?$/i.test(req.path) ? quoteJson : usualJson)(req, res, next));
 app.use((req, res, next) => {
   if (['POST', 'PATCH', 'PUT'].includes(req.method)) {
@@ -125,7 +127,7 @@ app.use((req, res, next) => {
     if (req.method === 'PUT' && /^\/(api\/)?leads\/[^/]+\/media\/[^/]+\/content$/.test(req.path)) return next();
     if (req.method === 'PUT' && /^\/(api\/)?public\/trade-ins\/[^/]+\/photos\/[^/]+\/content$/.test(req.path)) return next();
     if (req.method === 'PUT' && /^\/(api\/)?deliveries\/[^/]+\/accessories\/[^/]+\/proof$/.test(req.path)) return next();
-    if (partnerPhotoUpload(req)) return next();
+    if (partnerPhotoUpload(req) || tradeDictation(req)) return next();
     if (req.body === undefined && !req.headers['content-length'] && !req.headers['transfer-encoding']) req.body = {};
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) return res.status(400).json({ success: false, error: 'The request body must be a JSON object.' });
   }
@@ -228,6 +230,7 @@ installDealerSocketDms(router, getFlwupDb, dealerSocketDms);
 require('./lib/vehicle-quotes').installVehicleQuotes(router, getFlwupDb, getBooranDb, stockDeals, quotePdf);
 installAppraisalCentre(router, getFlwupDb);
 app.locals.tradeIns = createTradeInService(getFlwupDb, { sms });
+app.locals.tradeEvidence = createTradeEvidenceService(getFlwupDb, storage);
 app.locals.tradeValuations = createValuationService(getFlwupDb, { sms });
 installTradeInManagement(router, getFlwupDb, app.locals.tradeIns);
 installSitePresence(router, getFlwupDb, storage);
@@ -989,6 +992,8 @@ if (!process.env.VERCEL) {
       console.log(`Booran Sales Floor API listening on ${host}:${port}`);
       const checkTradeIns = () => app.locals.tradeIns.sweep().catch(() => console.warn('Trade-in automation check unavailable.'));
       void checkTradeIns(); interval(checkTradeIns, 60000);
+      const checkTradeEvidence = () => app.locals.tradeEvidence.sweep().catch(() => console.warn('Trade evidence check unavailable.'));
+      void checkTradeEvidence(); interval(checkTradeEvidence, 60000);
       const checkValuations = () => app.locals.tradeValuations.sweep().catch(() => console.warn('Trade valuation check unavailable.'));
       void checkValuations(); interval(checkValuations, 60000);
       const refreshInventoryInsights = () => app.locals.inventoryInsights.refresh().catch(() => console.warn('Inventory cost and engagement refresh unavailable.'));

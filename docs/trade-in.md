@@ -91,3 +91,18 @@ interrupted provider attempts become unknown and require provider inspection
 before manual recovery. Consult customer_messages and the provider first.
 The invitation list shows channel states. No outbound message is sent while
 TRADE_IN_SEND_ENABLED is false.
+
+## Vehicle and photo checks
+
+New appraisals need eight distinct photos and a saved InfoAgent report for an
+eligible vehicle before valuation. InfoAgent looks up the VIN or the registration
+and its state. It stores the full response and exposes the returned vehicle
+specifications for review. A seller captures the eight guided views. A legacy
+website form can still create a draft for staff to complete in Appraisals.
+
+Set `OPENAI_API_KEY` in the backend environment, at
+`/var/www/booran/shared/backend.env` on the production VPS. Restart
+`booran-sales-floor-backend` under the `booran` PM2 account after saving. The
+backend automatically checks photos and staff can confirm or edit individual
+findings. Staff can type notes or record dictation, review the transcript and
+apply the suggested summary. The default models are set in `.env.example`.

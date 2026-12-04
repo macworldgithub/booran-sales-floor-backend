@@ -10,10 +10,10 @@ Both requests use `Authorization: Bearer <APPRAISAL_WEBHOOK_KEY>` and `Idempoten
 
 ### Stage photos
 
-1. Read the 3–12 active seller-owned JPEG, PNG or WebP images from the sender's own authorised storage. Each image may be up to 8 MiB. Split it into raw chunks of exactly 2,097,152 bytes except the last chunk. A smaller image is one chunk.
+1. Read the 8–12 distinct seller-owned JPEG, PNG or WebP images from the sender's own authorised storage. Each image may be up to 8 MiB. Split it into raw chunks of exactly 2,097,152 bytes except the last chunk. A smaller image is one chunk.
 2. Send each chunk to `PUT /{submissionId}/photos/{photoId}?byteSize={totalBytes}&offset={startByte}`. Use `image/jpeg`, `image/png` or `image/webp` as the content type and the same photo ID and total size for all of its chunks. The first offset is zero. Offsets start at multiples of 2,097,152 bytes. Do not compress the request, send base64, or put image URLs in the webhook.
 3. A successful HTTP 200 chunk receipt returns `{"success":true,"data":{"uploadId":"<64 lowercase hex characters>","nextOffset":2097152}}`. All chunks for the same photo return the same `uploadId`. Finish all chunks before posting the manifest. Identical chunk retries succeed and return the same offset. A changed chunk at an existing offset returns HTTP 409.
-4. In each final `photos` entry, send the original `id`, returned `uploadId`, display `filename`, `contentType`, complete `byteSize`, and `createdAt`. The photo records remain private to authorised staff with access to the resulting appraisal. Good Showroom does not fetch third-party URLs or follow redirects. Unattached chunks expire after seven days from their last accepted upload. A committed attachment has no staging expiry.
+4. In each final `photos` entry, send the original `id`, returned `uploadId`, display `filename`, `contentType`, complete `byteSize`, and `createdAt`. Use the optional `section` field to identify the eight guided views in the schema. The photo records remain private to authorised staff with access to the resulting appraisal. Good Showroom does not fetch third-party URLs or follow redirects. Unattached chunks expire after seven days from their last accepted upload. A committed attachment has no staging expiry.
 
 ## Final submission and portal mapping
 
@@ -46,9 +46,14 @@ Use all seven categories as written in the schema. Omit optional fields when abs
     "completion": {"accepted": true, "timestamp": "2026-12-03T00:08:00Z", "version": "seller-completion-2026-11-v1"}
   },
   "photos": [
-    {"id": "front", "uploadId": "c4d98c9556e048a3149656c9a8689e3d3a0adf1ac1b527c5f878fa839225839a", "filename": "front.jpg", "contentType": "image/jpeg", "byteSize": 20000, "createdAt": "2026-12-03T00:04:00Z"},
-    {"id": "left", "uploadId": "feb27eec9c4c0ca709082fc4323c8bc01da5524bcb29da636a420a6a8dc9c9d9", "filename": "left.png", "contentType": "image/png", "byteSize": 30000, "createdAt": "2026-12-03T00:05:00Z"},
-    {"id": "rear", "uploadId": "360f3937d01e27f9cf75b106b6b0b78a12e0a50a8dc0693ace712b7ccc2207cb", "filename": "rear.webp", "contentType": "image/webp", "byteSize": 40000, "createdAt": "2026-12-03T00:05:00Z"}
+    {"id": "front", "uploadId": "c4d98c9556e048a3149656c9a8689e3d3a0adf1ac1b527c5f878fa839225839a", "filename": "front.jpg", "contentType": "image/jpeg", "byteSize": 20000, "createdAt": "2026-12-03T00:04:00Z", "section": "front"},
+    {"id": "right", "uploadId": "5f7da9ab22c0657a1c9bd50012fe4f493d27ba30a11345a6d17b36e4ab0a8f92", "filename": "right.jpg", "contentType": "image/jpeg", "byteSize": 21000, "createdAt": "2026-12-03T00:04:00Z", "section": "right"},
+    {"id": "rear", "uploadId": "360f3937d01e27f9cf75b106b6b0b78a12e0a50a8dc0693ace712b7ccc2207cb", "filename": "rear.jpg", "contentType": "image/jpeg", "byteSize": 22000, "createdAt": "2026-12-03T00:04:00Z", "section": "rear"},
+    {"id": "left", "uploadId": "feb27eec9c4c0ca709082fc4323c8bc01da5524bcb29da636a420a6a8dc9c9d9", "filename": "left.jpg", "contentType": "image/jpeg", "byteSize": 23000, "createdAt": "2026-12-03T00:04:00Z", "section": "left"},
+    {"id": "interior", "uploadId": "871f5ce9503aeb9e7de4cdd52bdd068e6fc08e31bc023d0e32f22db6b5306b81", "filename": "interior.jpg", "contentType": "image/jpeg", "byteSize": 24000, "createdAt": "2026-12-03T00:04:00Z", "section": "interior"},
+    {"id": "odometer", "uploadId": "ffb6a49cfb54cdecc33ff22fd29d5b73de0f863c3dc31bd9327c4b2f656c2ed5", "filename": "odometer.jpg", "contentType": "image/jpeg", "byteSize": 25000, "createdAt": "2026-12-03T00:04:00Z", "section": "odometer"},
+    {"id": "damage", "uploadId": "85d97fe73d3b55241644f4b1aedb597c3d91d27b3ade6188ba244b6cbee15e85", "filename": "damage.jpg", "contentType": "image/jpeg", "byteSize": 26000, "createdAt": "2026-12-03T00:04:00Z", "section": "damage"},
+    {"id": "tyres", "uploadId": "7ec3a62d451aaaa4914ab0f79ad0c56e21843a2589815576c1d2aef800276c28", "filename": "tyres.jpg", "contentType": "image/jpeg", "byteSize": 27000, "createdAt": "2026-12-03T00:04:00Z", "section": "tyres"}
   ]
 }
 ```

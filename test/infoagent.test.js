@@ -170,7 +170,7 @@ test('concurrent InfoAgent lookups reuse OAuth and identical report requests, th
   assert.equal(oauthCalls, 1);
   assert.equal(reportCalls, 2);
   assert.equal(trade.vin, inventory.vin);
-  assert.equal(trade.vehicle_report.responseCode, 'SUCCESS');
+  assert.equal(trade.vehicle_report.result.responseCode, 'SUCCESS');
   assert.equal(inventory.vehicle_report, undefined);
   assert.equal(other.vin, 'JTEBR3FJX0K101854');
   await infoagent.lookupVehicle({ rego: 'TEST01' });
