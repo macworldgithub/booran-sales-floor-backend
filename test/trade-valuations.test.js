@@ -79,7 +79,7 @@ test('public valuation exposes vehicle photos only and records one attribution p
 
 test('the scheduler sends customer SMS once at the due time and records it on the customer', async () => {
   const appraisal = { ...row, valuation_sweep_at: start.toISOString() }, sync = new Map(), messages = new Map(), smsCalls = [];
-  let date = new Date(+start + 3 * day - 60000);
+  let date = new Date(+start + 3 * day - 60000), lookups = 0;
   const cursor = items => ({ limit() { return this; }, sort() { return this; }, toArray: async () => items });
   const store = map => ({
     findOne: async ({ _id }) => map.get(_id),
@@ -94,7 +94,11 @@ test('the scheduler sends customer SMS once at the due time and records it on th
     customer_messages: store(messages),
   };
   const engine = createValuationService(async () => ({ collection: name => collections[name] }), { env, clock: () => date,
-    sms: { configured: () => true, sendSms: async SMS => { smsCalls.push(SMS); return { status: 'queued', provider_message_id: 'fixture' }; } } });
+    sms: {
+      configured: () => true,
+      sendSms: async SMS => { smsCalls.push(SMS); return { status: 'queued', provider_message_id: 'fixture' }; },
+      lookupMessage: async ({ messageId }) => { assert.equal(messageId, 'fixture'); lookups++; return { status: 'delivered', provider_message_id: messageId }; },
+    } });
   await engine.sweep();
   assert.equal(smsCalls.length, 0);
   date = new Date(+date + 60000);
@@ -103,4 +107,11 @@ test('the scheduler sends customer SMS once at the due time and records it on th
   assert.equal(smsCalls.length, 1);
   assert.equal(messages.get(smsCalls[0].requestId).provider_message_id, 'fixture');
   assert.match(messages.get(smsCalls[0].requestId).body, /re-evaluate/);
+  assert.equal(lookups, 0);
+  date = new Date(+date + 30 * 60000);
+  await engine.sweep();
+  await engine.sweep();
+  assert.equal(lookups, 1);
+  assert.equal(smsCalls.length, 1);
+  assert.equal(messages.get(smsCalls[0].requestId).status, 'delivered');
 });

@@ -736,8 +736,10 @@ test('trade lookup returns PPSR and WOVR together before a customer is selected 
   let ppsrRequests = 0;
   tradeEnvironment(t, { PPSR_URL: providerUrl, PPSR_TOKEN: 'test-only' });
   t.mock.method(infoagent, 'isConfigured', () => true);
-  t.mock.method(infoagent, 'lookupVehicle', async ({ rego }) => ({
+  const report = { responseCode: 'SUCCESS', vehicles: [{ extendedData: { cylinders: 4, providerSpecific: { code: 'full-fixture' } } }] };
+  t.mock.method(infoagent, 'lookupVehicle', async ({ rego, includeReport }) => ({
     rego, vin, make: 'Ford', model: 'Test', year: 2021, wovr_status: 'recorded', riskFlags: { isWrittenOff: true },
+    ...(includeReport ? { vehicle_report: report, vehicle_specifications: { numberOfCylinders: 4 } } : {}),
   }));
   t.mock.method(infoagent, 'lookupByVin', async () => null);
   const fetchRequest = global.fetch;
@@ -757,19 +759,29 @@ test('trade lookup returns PPSR and WOVR together before a customer is selected 
   assert.equal(lookup.body.data.vin, vin);
   assert.equal(lookup.body.data.wovr_status, 'recorded');
   assert.equal(lookup.body.data.ppsr.status, 'encumbered');
+  assert.equal(lookup.body.data.vehicle_report, undefined);
+  assert.equal(lookup.body.data.vehicle_specifications.numberOfCylinders, 4);
   assert.equal((await post(path, { rego: 'TEST01', state: 'VIC' })).body.data.ppsr.reference, 'FIXTURE-123');
   assert.equal(ppsrRequests, 1);
 
-  const lead = records.leads[0], photoId = new ObjectId();
-  records.message_media = [{ _id: photoId, lead_id: String(lead._id), dealership_name: lead.dealership_name,
-    name: 'front.jpg', status: 'ready', visibility: 'private', purpose: 'inspection', content_type: 'image/jpeg' }];
-  const saved = await post(`/leads/${lead._id}/appraisals`, {
+  const lead = records.leads[0];
+  const sections = ['front', 'right', 'rear', 'left', 'interior', 'odometer', 'damage', 'tyres'];
+  records.message_media = sections.map(section => ({ _id: new ObjectId(), lead_id: String(lead._id), dealership_name: lead.dealership_name,
+    name: `${section}.jpg`, status: 'ready', visibility: 'private', purpose: 'inspection', content_type: 'image/jpeg' }));
+  const walkaround = sections.map((section, i) => ({ section, photoIds: [String(records.message_media[i]._id)] }));
+  const submission = {
     vin, make: 'Ford', model: 'Test', year: 2021, odometer: 82000, submitForValuation: true,
-    requestId: '71234567-7654-4321-8912-241234567890', walkaround: [{ section: 'front', photoIds: [String(photoId)] }],
-  });
+    requestId: '71234567-7654-4321-8912-241234567890', vehicle_report: { forged: true },
+  };
+  const target = `/leads/${lead._id}/appraisals`;
+  assert.equal((await post(target, { ...submission, walkaround: walkaround.slice(0, 7) })).status, 400);
+  assert.equal((await post(target, { ...submission, walkaround: walkaround.map(item => ({ ...item, photoIds: walkaround[0].photoIds })) })).status, 400);
+  const saved = await post(target, { ...submission, walkaround });
   assert.equal(saved.status, 201, saved.body.error);
   assert.equal(saved.body.data.wovr_status, 'recorded');
   assert.equal(saved.body.data.ppsr.reference, 'FIXTURE-123');
+  assert.equal(saved.body.data.vehicle_report, undefined);
+  assert.deepEqual(records.appraisals[0].vehicle_report, report);
   assert.equal(ppsrRequests, 1);
 
   tradeEnvironment(t, { PPSR_URL: '', PPSR_TOKEN: '' });
@@ -779,6 +791,33 @@ test('trade lookup returns PPSR and WOVR together before a customer is selected 
   assert.equal(entered.body.data.wovr_status, 'unavailable');
   assert.equal(entered.body.data.ppsr.status, 'error');
 });
+test('trade AI stores photo findings and returns a note summary for review', async t => {
+  tradeEnvironment(t, { OPENAI_API_KEY: 'test-only', INSPECTION_AI_URL: '' });
+  const originalFetch = global.fetch;
+  const calls = [];
+  t.mock.method(global, 'fetch', async (url, options) => {
+    if (url !== 'https://api.openai.com/v1/responses') return originalFetch(url, options);
+    const payload = JSON.parse(options.body);
+    assert.equal(payload.store, false);
+    calls.push(payload);
+    const text = payload.text ? JSON.stringify({ condition: 'damage', notes: 'Scratch visible on left door.' }) : 'Customer reported a scratch.';
+    return Response.json({ status: 'completed', output: [{ content: [{ type: 'output_text', text }] }] });
+  });
+  const storage = { readRange: async () => Buffer.from([255, 216, 255, 217]) };
+  const { request, records } = await api(t, { storage });
+  const lead = records.leads[0], id = new ObjectId();
+  const photo = { _id: id, lead_id: String(lead._id), dealership_name: lead.dealership_name, name: 'test.jpg',
+    status: 'ready', visibility: 'private', purpose: 'inspection', content_type: 'image/jpeg', storage_backend: 'mongodb', size: 4 };
+  records.message_media = [photo];
+  const post = (path, body) => request(`/leads/${lead._id}/appraisals/${path}`, { method: 'POST', body: JSON.stringify(body) });
+  const detection = await post('damage-suggestion', { photoId: String(id) });
+  assert.equal(detection.status, 200, detection.body.error);
+  assert.deepEqual(photo.inspection_ai, { condition: 'damage', notes: 'Scratch visible on left door.' });
+  assert.equal((await post('damage-suggestion', { photoId: String(id) })).status, 200);
+  assert.equal((await post('summarise-notes', { notes: 'Customer mentioned a scratch.' })).body.data.summary, 'Customer reported a scratch.');
+  assert.equal(calls.length, 2);
+});
+
 test('the website form writes a customer-linked appraisal to its configured rooftop and is safe to retry', async t => {
   const secret = 'fixture-appraisal-form-key-at-least-32-characters';
   tradeEnvironment(t, { APPRAISAL_FORM_WEBHOOK_SECRET: secret, APPRAISAL_FORM_WEBHOOK_DEALERSHIP: 'South Morang Hyundai' });
@@ -928,10 +967,11 @@ test('trade customer links protect private photos and submit once into the valua
   const expired=tokenFor({...opportunity,expires_at:new Date(Date.now()-1000).toISOString()});
   assert.equal((await request('/public/trade-ins/'+expired,anonymous)).status,410);
   const photo={_id:new ObjectId(),trade_in_opportunity_id:opportunity._id,lead_id:String(lead._id),dealership_name:lead.dealership_name,status:'ready',visibility:'private',name:'vehicle.jpg',section:'front'};
-  records.message_media=[photo];
-  const body={vehicleType:'boat',make:'Example',model:'Cruiser',photoIds:[String(photo._id)]};
+  records.message_media=require('../lib/trade-in-opportunities').SECTIONS.map(section => ({ ...photo, _id: new ObjectId(), section }));
+  const body={vehicleType:'boat',make:'Example',model:'Cruiser',photoIds:records.message_media.map(item => String(item._id))};
   const submit=body=>request(path+'/submit',{...anonymous,method:'POST',body:JSON.stringify(body)});
   assert.equal((await submit({...body,photoIds:[String(new ObjectId())]})).status,400);
+  assert.equal((await submit({...body,photoIds:body.photoIds.slice(0, 7)})).status,400);
   const first=await submit(body); assert.equal(first.status,200,first.body.error);
   assert.equal((await submit(body)).body.data.appraisalId,first.body.data.appraisalId);
   assert.equal(records.appraisals.length,1); assert.equal(records.appraisals[0].workflow_status,'ready');
