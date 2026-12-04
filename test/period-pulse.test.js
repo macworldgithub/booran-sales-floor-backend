@@ -51,6 +51,18 @@ test('same-customer pasted links cover new leads while old source dates and late
  let report=periodPulse(input,input.range,now);assert.equal(report.summary.newLeads,2);assert.equal(report.summary.leadsWithVideo,1);assert.equal(report.summary.sent,1);assert.equal(report.summary.recorded,0);assert.equal(report.summary.played,0);
  input.messages[0].lead_id='unassigned';report=periodPulse(input,input.range,now);assert.equal(report.summary.sent,0,'another customer cannot earn coverage from a copied video link');
 });
+test('after-hours Hyundai leads land in the new month or week when their release crosses a boundary',()=>{
+ const lead={_id:'overnight',dealership_name:'South Morang Hyundai',source:'Nextgate',created_at:'2026-12-31T07:10:00Z'};
+ const input={leads:[lead],staff:[],messages:[],media:[]};
+ const december=pulsePeriod('month','2026-12-31',now),january=pulsePeriod('month','2027-01-01',now);
+ assert.equal(periodPulse(input,december,now).summary.newLeads,0);
+ assert.equal(periodPulse(input,january,new Date('2026-12-31T13:00:59Z')).summary.newLeads,0);
+ assert.equal(periodPulse(input,january,new Date('2026-12-31T13:01:00Z')).summary.newLeads,1);
+ lead.created_at='2026-12-06T07:10:00Z';
+ const week=pulsePeriod('week','2026-12-07',now);
+ assert.equal(periodPulse(input,week,now).summary.newLeads,1);
+});
+
 test('monthly template escapes names, labels full dates and paginates large teams without losing totals',()=>{
  const input=fixture(),report=periodPulse(input,input.range,now);report.rooftop='BYD South Morang';
  report.members=Array.from({length:35},(_,index)=>({...report.members[0],name:index===34?'LAST REP':report.members[0].name}));

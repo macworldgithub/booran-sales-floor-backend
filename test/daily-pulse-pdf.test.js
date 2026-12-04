@@ -59,7 +59,7 @@ test('renderDailyPulseHtml generates complete Good Showroom styled document', ()
   assert.ok(html.includes('TOTAL LEADS'));
   assert.ok(html.includes('VIDEOS SENT'));
   assert.ok(html.includes('FOLLOW-UPS SET'));
-  assert.ok(html.includes('OPEN ACTIONS'));
+  assert.ok(html.includes('UNASSIGNED LEADS'));
   assert.ok(html.includes('FLOOR LOG'));
   assert.ok(html.includes('Verga'));
   assert.ok(html.includes('Created Today'));
@@ -69,6 +69,13 @@ test('renderDailyPulseHtml generates complete Good Showroom styled document', ()
   assert.ok(html.includes('Paul Daoud'));
   assert.ok(html.includes('Good Showroom'));
   assert.ok(html.includes('watermark-container'));
+});
+
+test('daily Pulse shows a zero assignment queue and Melbourne follow-up times', () => {
+  const html = renderDailyPulseHtml({ ...mockReport, rooftop: 'South Morang Cluster', priorities: { unassigned: 0 } });
+  assert.match(html, /South Morang Cluster \(SMC\)/);
+  assert.match(html, /UNASSIGNED LEADS<\/div>\s*<div class="summary-val">0<\/div>/);
+  assert.match(html, /24\/11,? 10:55\s*pm/i);
 });
 
 test('generateDailyPulsePdf returns valid PDF binary buffer', async () => {

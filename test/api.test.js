@@ -4063,6 +4063,43 @@ test('SMHY overnight leads are withheld from manager queues and assignment until
   assert.deepEqual((await diary('2026-12-06')).body.data.map(row => row.leadId), [String(dealerSocket._id)]);
 });
 
+test('South Morang Cluster Pulse exports use both granted rooftops for each period', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-05T03:00:00Z') });
+  const { request, records, user, token, baseUrl } = await api(t);
+  user.allowedSites = ['BYD South Morang', 'South Morang Hyundai'];
+  const at = '2026-12-04T00:00:00.000Z';
+  records.leads = [
+    { customer_name: 'BYD fixture', dealership_name: 'BYD South Morang', owner_id: String(user._id) },
+    { customer_name: 'Hyundai fixture', dealership_name: 'South Morang Hyundai', owner_id: String(user._id) },
+    { customer_name: 'Kia excluded fixture', dealership_name: 'South Morang Kia', owner_id: String(user._id) },
+  ].map(lead => ({ ...lead, _id: new ObjectId(), status: 'new_lead', created_at: at }));
+  const filters = 'rooftop=South+Morang+Cluster&date=2026-12-04';
+  const headers = { cookie: 'booran_session=' + token };
+  const cluster = await request('/daily-traffic?' + filters);
+  assert.equal(cluster.body.data.summary.newCustomers, 2);
+  const daily = await fetch(baseUrl + '/daily-traffic/pdf?format=html&period=day&' + filters, { headers });
+  assert.equal(daily.status, 200);
+  const dailyHtml = await daily.text();
+  assert.match(dailyHtml, /<title>Daily Pulse Wrap .* South Morang Cluster/);
+  assert.match(dailyHtml, /BYD fixture/);
+  assert.match(dailyHtml, /Hyundai fixture/);
+  assert.doesNotMatch(dailyHtml, /Kia excluded fixture/);
+  for (const [period, title] of [['week', 'Weekly'], ['month', 'Monthly']]) {
+    const response = await fetch(baseUrl + '/daily-traffic/pdf?format=html&period=' + period + '&' + filters, { headers });
+    assert.equal(response.status, 200);
+    const html = await response.text();
+    assert.match(html, new RegExp('<title>' + title + ' Pulse .* South Morang Cluster'));
+    assert.match(html, /NEW LEADS<\/span><b>2<\/b>/);
+  }
+  user.allowedSites = ['BYD South Morang'];
+  for (const period of ['day', 'week', 'month']) {
+    assert.equal((await request('/daily-traffic/pdf?format=html&period=' + period + '&' + filters)).status, 403);
+  }
+  const ownSite = await fetch(baseUrl + '/daily-traffic/pdf?format=html&period=week&date=2026-12-04&rooftop=BYD+South+Morang', { headers });
+  assert.equal(ownSite.status, 200);
+  assert.match(await ownSite.text(), /NEW LEADS<\/span><b>1<\/b>/);
+});
+
 test('daily traffic summary and missing-action drills share unique workday coverage and exact scoped priority counts',async t=>{
  const {request,records,user}=await api(t),{dayKey}=require('../lib/followup-policy'),date=dayKey(),at=new Date(Date.now()-60000).toISOString();
  const lead=records.leads[0];Object.assign(lead,{owner_id:String(user._id),created_at:at,diary_entries:[{date:at,author_id:String(user._id),note:'Spoke with customer'}]});
