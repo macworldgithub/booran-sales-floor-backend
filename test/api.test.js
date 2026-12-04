@@ -791,6 +791,35 @@ test('trade lookup returns PPSR and WOVR together before a customer is selected 
   assert.equal(entered.body.data.wovr_status, 'unavailable');
   assert.equal(entered.body.data.ppsr.status, 'error');
 });
+test('trade VIN lookup overlaps InfoAgent and PPSR while returning both results', async t => {
+  const vin = '6T9P01V97PANA4001';
+  const endpoint = 'https://ppsr.example.test/parallel';
+  tradeEnvironment(t, { PPSR_URL: endpoint, PPSR_TOKEN: 'test-only' });
+  const infoagent = require('../lib/infoagent');
+  t.mock.method(infoagent, 'isConfigured', () => true);
+  const ppsrStarted = Promise.withResolvers();
+  t.mock.method(infoagent, 'lookupByVin', async query => {
+    assert.equal(query.vin, vin);
+    // Both checks must start independently to reach this result.
+    const timeout = setTimeout(() => ppsrStarted.reject(new Error('PPSR did not start while InfoAgent was waiting')), 1500);
+    try { await ppsrStarted.promise; } finally { clearTimeout(timeout); }
+    return { vin, make: 'Ford', model: 'Test', year: 2021, wovr_status: 'recorded' };
+  });
+  const originalFetch = global.fetch;
+  t.mock.method(global, 'fetch', async (url, options) => {
+    if (url !== endpoint) return originalFetch(url, options);
+    assert.equal(JSON.parse(options.body).vin, vin);
+    ppsrStarted.resolve();
+    return Response.json({ status: 'clear', reference: 'PPSR-FIXTURE' });
+  });
+  const { request } = await api(t);
+  const result = await request('/appraisals/vehicle-lookup', { method: 'POST', body: JSON.stringify({ vin }) });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.data.source, 'InfoAgent NEVDIS');
+  assert.equal(result.body.data.wovr_status, 'recorded');
+  assert.equal(result.body.data.ppsr.reference, 'PPSR-FIXTURE');
+});
+
 test('trade AI stores photo findings and returns a note summary for review', async t => {
   tradeEnvironment(t, { OPENAI_API_KEY: 'test-only', INSPECTION_AI_URL: '' });
   const originalFetch = global.fetch;
@@ -2245,9 +2274,12 @@ function fixtureDb(records) {
       },
       async deleteOne(query) { const i = rows.findIndex((row) => matches(row, query)); if (i >= 0) rows.splice(i, 1); },
       async deleteMany(query) { for (let i = rows.length - 1; i >= 0; i--) if (matches(rows[i], query)) rows.splice(i, 1); },
-      async updateOne(query, update) {
+      async updateOne(query, update, options = {}) {
         const row = rows.find(item => matches(item, query));
-        if (!row) return { matchedCount: 0 };
+        if (!row) {
+          const inserted = options.upsert ? await this.findOneAndUpdate(query, update, { upsert: true, returnDocument: 'after' }) : null;
+          return { matchedCount: 0, ...(inserted ? { upsertedId: inserted._id } : {}) };
+        }
         for (const [key, value] of Object.entries(update.$set || {})) set(row, key, value);
         for (const key of Object.keys(update.$unset || {})) delete row[key];
         return { matchedCount: 1 };

@@ -270,12 +270,13 @@ router.get('/leads', async (req, res) => {
 
     const query = leadQuery(req.query);
 
-    const [leads, total] = await Promise.all([
-      db.collection('leads').find(query, { projection: LEAD_PROJECTION }).sort(sortOptions).skip(skip).limit(limit).toArray(),
+    const leadPage = db.collection('leads').find(query, { projection: LEAD_PROJECTION }).sort(sortOptions).skip(skip).limit(limit).toArray();
+    const [leads, total, appointments] = await Promise.all([
+      leadPage,
       db.collection('leads').countDocuments(query),
+      req.query.notesPreview === 'true' ? leadPage.then(rows => upcomingAppointments(db, rows)) : null,
     ]);
 
-    const appointments = req.query.notesPreview === 'true' ? await upcomingAppointments(db, leads) : null;
     const formattedLeads = leads.map(lead => {
       const formatted = serializeLead(lead);
       const appointment = appointments?.get(String(lead._id));
@@ -579,24 +580,23 @@ const inventoryListProjection = Object.fromEntries([
 
 router.get('/inventory/vehicles', async (req, res) => {
   try {
-    const db = await getBooranDb(req);
     const options = { ...req.query };
     if (!canViewCost(req.user) && options.sortBy === 'totalStockCost') delete options.sortBy;
     const { page, limit, skip, sort: sortOptions } = pageQuery(options, 'vehicles', 'daysInStock');
 
     const status = options.status ?? (isAllLocations(options.rooftop) ? 'In Stock' : 'all');
     const filterByDeal = ['In Stock', 'IN-STOCK', 'Deal Pending', 'Sold'].includes(status);
-    const dealRows = filterByDeal ? await stockDeals(req) : [];
+    const [db, dealRows] = await Promise.all([getBooranDb(req), filterByDeal ? stockDeals(req) : []]);
     const deals = new Map(dealRows.filter(row => ObjectId.isValid(row.stock_key)).map(row => [new ObjectId(row.stock_key), row.status]));
     const query = vehicleQuery({ ...options, status }, new Date(), deals);
 
-    const [vehicles, total] = await Promise.all([
-      db.collection('vehicles').find(query, { projection: inventoryListProjection }).sort(sortOptions).skip(skip).limit(limit).toArray(),
+    const vehiclePage = db.collection('vehicles').find(query, { projection: inventoryListProjection }).sort(sortOptions).skip(skip).limit(limit).toArray();
+    const [[pageDeals, decorated], total] = await Promise.all([
+      vehiclePage.then(vehicles => Promise.all([
+        filterByDeal ? dealRows : stockDeals(req, vehicles.map(vehicle => String(vehicle._id))),
+        vehicles.length ? getFlwupDb(req).then(crm => decorateVehicleEngagement(vehicles, crm)) : [],
+      ])),
       db.collection('vehicles').countDocuments(query),
-    ]);
-    const [pageDeals, decorated] = await Promise.all([
-      filterByDeal ? dealRows : stockDeals(req, vehicles.map(vehicle => String(vehicle._id))),
-      vehicles.length ? getFlwupDb(req).then(crm => decorateVehicleEngagement(vehicles, crm)) : [],
     ]);
     const statusByStock = new Map(pageDeals.map(row => [row.stock_key, row.status]));
 
@@ -881,8 +881,7 @@ router.post('/appointments', async (req, res) => {
 
 router.get('/unified/summary', async (req, res) => {
   try {
-    const fDb = await getFlwupDb(req);
-    const bDb = await getBooranDb(req);
+    const [fDb, bDb] = await Promise.all([getFlwupDb(req), getBooranDb(req)]);
 
     const [leadCounts, vehicleCounts, actionItemsCount, activeRooftops] = await Promise.all([
       fDb.collection('leads').aggregate([
@@ -927,8 +926,7 @@ router.get('/unified/search', async (req, res) => {
     }
 
     const regex = new RegExp(escapeRegex(q), 'i');
-    const fDb = await getFlwupDb(req);
-    const bDb = req.user.role === 'sales_consultant' ? null : await getBooranDb(req);
+    const [fDb, bDb] = await Promise.all([getFlwupDb(req), req.user.role === 'sales_consultant' ? null : getBooranDb(req)]);
 
     const [leads, vehicles, actionItems] = await Promise.all([
       fDb.collection('leads').find(leadQuery({ search: q }), { projection: LEAD_PROJECTION }).limit(10).toArray(),
@@ -941,7 +939,7 @@ router.get('/unified/search', async (req, res) => {
           { variant: regex },
           { rego: regex },
         ],
-      }).limit(10).toArray() : [],
+      }).limit(10).toArray().then(rows => decorateVehicleEngagement(rows, fDb)) : [],
       bDb ? bDb.collection('actionitems').find({
         $or: [
           { vehicleTitle: regex },
@@ -956,7 +954,7 @@ router.get('/unified/search', async (req, res) => {
       success: true,
       data: {
         leads: leads.map(serializeLead),
-        vehicles: (await decorateVehicleEngagement(vehicles, await getFlwupDb(req))).map((vehicle) => visibleVehicle(vehicle, req.user)),
+        vehicles: vehicles.map(vehicle => visibleVehicle(vehicle, req.user)),
         actionItems: actionItems.map(item => visibleAction(item, req.user)),
       },
     });

@@ -139,3 +139,40 @@ test('an omitted write-off product is reported as unavailable', () => {
   ] } });
   assert.equal(result.wovr_status, 'unavailable');
 });
+
+test('concurrent InfoAgent lookups reuse OAuth and identical report requests, then query fresh results', async t => {
+  const variables = { INFOAGENT_CLIENT_ID: 'shared-test-client', INFOAGENT_CLIENT_SECRET: 'fixture',
+    INFOAGENT_BASE_URL: 'https://infoagent.example.test', INFOAGENT_AUTH_URL: 'https://infoagent.example.test/oauth' };
+  for (const [key, value] of Object.entries(variables)) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+  }
+  let oauthCalls = 0, reportCalls = 0;
+  t.mock.method(global, 'fetch', async (url, options) => {
+    if (url === variables.INFOAGENT_AUTH_URL) {
+      oauthCalls++;
+      return Response.json({ access_token: 'fixture-token', expires_in: 3600 });
+    }
+    assert.equal(url, `${variables.INFOAGENT_BASE_URL}/nevdis/v1/vehicle-report`);
+    assert.equal(options.headers.Authorization, 'Bearer fixture-token');
+    const request = JSON.parse(options.body);
+    assert.ok(request.products.includes('WRITTEN_OFF_INFO'));
+    assert.ok(request.products.includes('STOLEN_INFO'));
+    reportCalls++;
+    return Response.json({ result: { responseCode: 'SUCCESS', vehicles: [{ identification: { vin: request.vin || '6T9P01V97PANA4001' } }] } });
+  });
+  const [trade, inventory, other] = await Promise.all([
+    infoagent.lookupVehicle({ rego: 'test01', includeReport: true }),
+    infoagent.lookupVehicle({ rego: 'TEST01' }),
+    infoagent.lookupByVin({ vin: 'JTEBR3FJX0K101854' }),
+  ]);
+  assert.equal(oauthCalls, 1);
+  assert.equal(reportCalls, 2);
+  assert.equal(trade.vin, inventory.vin);
+  assert.equal(trade.vehicle_report.responseCode, 'SUCCESS');
+  assert.equal(inventory.vehicle_report, undefined);
+  assert.equal(other.vin, 'JTEBR3FJX0K101854');
+  await infoagent.lookupVehicle({ rego: 'TEST01' });
+  assert.equal(reportCalls, 3);
+});
