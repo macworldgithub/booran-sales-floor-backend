@@ -54,13 +54,14 @@ if (require.main === module && !process.env.VERCEL) require('./lib/nexgate-clien
 // Reuse a connected pool and its in-flight promise across serverless requests.
 const connections = new Map();
 const clients = new Set();
+let dashboardNamespace = 0;
 async function database(envKey, lane = 'application') {
   const key = `${envKey}:${lane}`;
   if (!connections.has(key)) {
     const uri = process.env[envKey];
     if (!uri) throw new Error(`${envKey} is not configured`);
     const client = new MongoClient(uri, {
-      maxPoolSize: lane === 'connex' ? 4 : ['imports', 'insights'].includes(lane) ? 2 : process.env.VERCEL ? 5 : 20,
+      maxPoolSize: lane === 'auth' ? 6 : lane === 'connex' ? 4 : ['imports', 'insights'].includes(lane) ? 2 : process.env.VERCEL ? 5 : 20,
       maxIdleTimeMS: 60000, waitQueueTimeoutMS: 5000, serverSelectionTimeoutMS: 5000, connectTimeoutMS: 10000,
       compressors: ['zlib'], zlibCompressionLevel: 3,
     });
@@ -78,6 +79,7 @@ async function database(envKey, lane = 'application') {
 
 function createApp({ database: resolveDatabase = database, sms = mobileMessage, storage: providedStorage, nexgate, connex, quotePdf, dealerSocketDms } = {}) {
 const app = express();
+app.locals.dashboardNamespace = ++dashboardNamespace;
 app.use((req,res,next)=>{
   res.on('finish',()=>{if(res.statusCode<300 && !['GET','HEAD','OPTIONS'].includes(req.method) && !/^\/(?:api\/)?auth(?:\/|$)/.test(req.path)){require('./lib/crm-report').caches.invalidate();require('./lib/daily-traffic').trafficCache.invalidate();require('./lib/dp/report').cache.invalidate();}});
   next();
@@ -142,6 +144,10 @@ app.use((req, res, next) => {
 
 const getFlwupDb = async (req) => { const db = await resolveDatabase('MONGODB_URI_FLWUP'); return req ? scopedDatabase(db, req.user, req.query.rooftop) : db; };
 const getBooranDb = async (req) => { const db = await resolveDatabase('MONGODB_URI_BOORAN'); return req ? scopedDatabase(db, req.user, req.query.rooftop) : db; };
+const reportingDb = envKey => async req => {
+  const db = await resolveDatabase(envKey, 'dashboard');
+  return req ? scopedDatabase(db, req.user, req.query.rooftop) : db;
+};
 const getWarrantyDb = async () => {
   if (process.env.MONGODB_URI_WARRANTY) return resolveDatabase('MONGODB_URI_WARRANTY');
   const flwup = await resolveDatabase('MONGODB_URI_FLWUP');
@@ -149,7 +155,8 @@ const getWarrantyDb = async () => {
 };
 app.locals.warmDashboards = require('./lib/dashboard-warmer').createDashboardWarmer({
   database: getFlwupDb, inventory: getBooranDb, warranty: getWarrantyDb,
-  email: process.env.DASHBOARD_WARM_EMAIL, rooftop: process.env.DASHBOARD_WARM_ROOFTOP,
+  reporting: reportingDb('MONGODB_URI_FLWUP'), reportingInventory: reportingDb('MONGODB_URI_BOORAN'),
+  dashboardNamespace: app.locals.dashboardNamespace,
 });
 const stockDeals = async (req, key) => {
   if (req.user.role === 'contractor' || Array.isArray(key) && !key.length) return [];
@@ -208,7 +215,7 @@ const sweepLeadAlerts = async () => checkAgedLeads(await getFlwupDb());
 installNexgate(router, nextgate, sweepLeadAlerts);
 installExternalWebhook(router, getFlwupDb);
 installInboundEmailWebhook(router, getFlwupDb);
-installAuth(router, () => resolveDatabase('MONGODB_URI_FLWUP'));
+installAuth(router, () => resolveDatabase('MONGODB_URI_FLWUP', 'auth'));
 installStaffAdmin(router, getFlwupDb, getBooranDb);
 require('./lib/department-deliveries').installDepartmentDeliveries(router, getFlwupDb);
 installAllocation(router, getFlwupDb);
@@ -996,9 +1003,9 @@ if (!process.env.VERCEL) {
     const interval = (work, delay) => timers.push(setInterval(work, delay).unref());
     const server = app.listen(port, host, () => {
       console.log(`Booran Sales Floor API listening on ${host}:${port}`);
-      if (app.locals.warmDashboards) {
+      if (process.env.NODE_ENV === 'production') {
         void app.locals.warmDashboards();
-        interval(app.locals.warmDashboards, 5000);
+        interval(app.locals.warmDashboards, 1000);
       }
       const checkTradeIns = () => app.locals.tradeIns.sweep().catch(() => console.warn('Trade-in automation check unavailable.'));
       void checkTradeIns(); interval(checkTradeIns, 60000);

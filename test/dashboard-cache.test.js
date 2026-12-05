@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createDashboardCache, dashboardScope } = require('../lib/dashboard-cache');
+const { dashboardJobs } = require('../lib/dashboard-warmer');
 
 test('a warm summary returns immediately while one shared refresh runs, and expired reads await it', async () => {
   let now = 0;
@@ -38,32 +39,55 @@ test('live drilldowns and manual refreshes see mutations while a warm summary ca
   assert.deepEqual(await cache.read('today', () => ({ unassigned: 2 }), 'refresh'), { unassigned: 2 });
 });
 
-test('report summaries are isolated by account, site, and permissions', async () => {
+test('identical management scopes can share a summary while grants, home settings, and salesperson records remain isolated', async () => {
   const cache = createDashboardCache({ refreshAfter: 5000, maxAge: 15000, liveAge: 5000 });
   const viewer = { id: 'viewer', role: 'sales_manager', site: 'BYD', allowedSites: ['BYD', 'Hyundai'], viewCost: true };
-  const key = (user, site) => JSON.stringify(dashboardScope(user, site));
-  const original = key(viewer, 'South Morang');
+  const key = (user, site, settings) => JSON.stringify(dashboardScope(user, site, settings));
+  const original = key(viewer, 'South Morang', 'byd');
   await cache.read(original, () => 'private group report', 'snapshot');
-  for (const scope of [key({ ...viewer, id: 'different-viewer' }, 'South Morang'),
-    key({ ...viewer, allowedSites: ['BYD'] }, 'South Morang'), key({ ...viewer, viewCost: false }, 'South Morang'), key(viewer, 'BYD')]) {
+  assert.equal(key({ ...viewer, id: 'other-manager', role: 'dealer_principal', allowedSites: ['Hyundai', 'BYD'] }, 'South Morang', 'byd'), original);
+  for (const scope of [key(viewer, 'South Morang', 'hyundai'),
+    key({ ...viewer, allowedSites: ['BYD'] }, 'South Morang', 'byd'), key({ ...viewer, viewCost: false }, 'South Morang', 'byd'), key(viewer, 'BYD', 'byd')]) {
     assert.equal(await cache.read(scope, () => 'separate report', 'snapshot'), 'separate report');
   }
+  assert.notEqual(key({ ...viewer, role: 'sales_consultant' }, 'BYD'), key({ ...viewer, role: 'sales_consultant', id: 'another-rep' }, 'BYD'));
   assert.equal(await cache.read(original, () => 'unused', 'snapshot'), 'private group report');
 });
 
-test('proactive refresh keeps a summary available when a report takes longer than its freshness target', async () => {
+test('a background report keeps a recent summary available and rejects results older than a minute', async () => {
   let now = 0;
-  const cache = createDashboardCache({ refreshAfter: 5000, maxAge: 15000, staleGrace: 105000, liveAge: 5000, clock: () => now });
+  const cache = createDashboardCache({ refreshAfter: 22000, liveAge: 5000, clock: () => now,
+    project: ({ summary }) => ({ summary }) });
   let finish;
   const warm = cache.read('today', () => new Promise(resolve => { finish = resolve; }), 'warm');
   await Promise.resolve();
   now = 18000;
-  finish('prepared summary');
+  finish({ summary: 'prepared', customerRows: ['private drilldown'] });
   await warm;
+  now = 59000;
   const refresh = () => new Promise(resolve => { finish = resolve; });
-  assert.equal(await cache.read('today', refresh, 'snapshot'), 'prepared summary');
-  now = 34000;
-  assert.equal(await cache.read('today', refresh, 'snapshot'), 'prepared summary');
-  finish('refreshed summary');
-  assert.equal(await cache.read('today', () => 'wrong summary'), 'refreshed summary');
+  assert.deepEqual(await cache.read('today', refresh, 'snapshot'), { summary: 'prepared' });
+  now = 60000;
+  let settled = false;
+  const pending = cache.read('today', refresh, 'snapshot').finally(() => { settled = true; });
+  await Promise.resolve();
+  assert.equal(settled, false);
+  now = 119000;
+  finish({ summary: 'expired mid-refresh' });
+  await assert.rejects(pending, { status: 503 });
+});
+
+test('warm-up plans cover the dealership directory, coalesce manager grants, and respect account roles', () => {
+  const byd = 'BYD South Morang', hyundai = 'South Morang Hyundai', other = 'Booran Cheltenham';
+  const user = (_id, role, site, allowedSites) => ({ _id, name: _id, role, site, allowedSites, email: `${_id}@example.invalid` });
+  const jobs = dashboardJobs([user('manager', 'manager', byd, [byd, hyundai]), user('principal', 'dealer_principal', hyundai, [hyundai, byd]),
+    user('director', 'super_admin', 'All Locations', ['*']), user('sales', 'sales_consultant', byd, [byd]),
+    user('finance', 'finance', other, [other])], [byd, hyundai, other]);
+  for (const name of ['today', 'dp', 'pulse']) {
+    assert.equal(jobs.filter(job => job.name === name && job.req.query.rooftop === 'South Morang Cluster' && job.req.user.role !== 'super_admin').length, 1);
+    assert.ok(jobs.some(job => job.name === name && job.req.query.rooftop === other && job.req.user.role === 'super_admin'));
+  }
+  assert.deepEqual(jobs.filter(job => job.req.user.id === 'sales').map(job => [job.name, job.req.query.rooftop]), [['today', byd], ['pulse', byd]]);
+  assert.ok(jobs.every(job => job.req.user.role === 'super_admin' || job.req.query.rooftop !== other));
+  assert.ok(jobs.every(job => job.req.user.role !== 'finance'));
 });
