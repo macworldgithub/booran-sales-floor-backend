@@ -245,6 +245,7 @@ require('./lib/crm-updates').installCrmUpdates(router, getFlwupDb);
 require('./lib/video-library').installVideoLibrary(router, getFlwupDb);
 installDailyOversight(router, getFlwupDb);
 installDailyTraffic(router, liveReportingCrm);
+require('./lib/dashboard-warmer').installPreparedDashboards(router);
 installExternalLeads(router, getFlwupDb);
 installSalesWorkflows(router, getFlwupDb, getBooranDb, storage);
 installDealerSocketDms(router, getFlwupDb, dealerSocketDms);

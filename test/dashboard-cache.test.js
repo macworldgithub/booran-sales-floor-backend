@@ -4,6 +4,19 @@ const { createDashboardCache, dashboardScope, dashboardViewKey, dashboardWasView
   dashboardAudienceKey, dashboardAudienceIsActive, noteDashboardView } = require('../lib/dashboard-cache');
 const { dashboardJobs } = require('../lib/dashboard-warmer');
 
+test('prepared reads return only existing fresh projections and never start a cold report', async () => {
+  let now = 0;
+  const cache = createDashboardCache({ refreshAfter: 10000, liveAge: 5000, clock: () => now,
+    project: ({ summary }) => summary });
+  const unexpected = () => assert.fail('A prepared read must never build a report');
+  assert.equal(await cache.read('Kia', unexpected, 'prepared'), undefined);
+  await cache.read('Kia', () => ({ summary: { total: 2 }, details: ['customer'] }), 'warm');
+  now = 54999;
+  assert.deepEqual(await cache.read('Kia', unexpected, 'prepared'), { total: 2 });
+  now = 55000;
+  assert.equal(await cache.read('Kia', unexpected, 'prepared'), undefined);
+});
+
 test('a warm summary returns immediately while one shared refresh runs, and expired reads await it', async () => {
   let now = 0;
   const cache = createDashboardCache({ refreshAfter: 5000, maxAge: 15000, liveAge: 5000, clock: () => now });
