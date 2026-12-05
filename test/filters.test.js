@@ -110,3 +110,16 @@ test('the South Morang group includes its dealerships and rejects substring look
   for (const name of ['BYD South Morang', 'Chery South Morang', 'South Morang Hyundai', 'South Morang Kia']) assert.ok(matches({ name }, { name: condition }));
   for (const name of ['Booran Cheltenham', 'Cranbourne Hyundai', 'Berwick MG', 'Not South Morang', 'South Morang Kia Other Location']) assert.equal(matches({ name }, { name: condition }), false);
 });
+
+test('Chery and Lepas are separate dealerships with a combined read scope', () => {
+  const chery = 'Chery South Morang', lepas = 'South Morang Lepas';
+  const group = 'South Morang Lepas / Chery Cluster';
+  const { dealership } = require('../lib/records');
+  const groupQuery = { name: locationCondition(group) };
+  assert.ok(matches({ name: chery }, groupQuery));
+  assert.ok(matches({ name: lepas }, groupQuery));
+  assert.equal(matches({ name: 'South Morang Hyundai' }, groupQuery), false);
+  assert.equal(matches({ name: chery }, { name: locationCondition(lepas) }), false);
+  assert.equal(dealership(lepas), lepas);
+  assert.throws(() => dealership(group), { status: 400 });
+});

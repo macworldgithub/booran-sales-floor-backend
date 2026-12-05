@@ -93,12 +93,13 @@ test('a background report keeps a recent summary available and rejects results o
 
 test('warm-up plans cover the dealership directory, coalesce manager grants, and respect account roles', () => {
   const byd = 'BYD South Morang', hyundai = 'South Morang Hyundai', other = 'Booran Cheltenham';
-  const kia = 'South Morang Kia', chery = 'Chery South Morang';
+  const kia = 'South Morang Kia', chery = 'Chery South Morang', lepas = 'South Morang Lepas';
   const user = (_id, role, site, allowedSites) => ({ _id, name: _id, role, site, allowedSites, email: `${_id}@example.invalid` });
   const jobs = dashboardJobs([user('manager', 'manager', byd, [byd, hyundai]), user('principal', 'dealer_principal', hyundai, [hyundai, byd]),
     user('director', 'super_admin', 'All Locations', ['*']), user('sales', 'sales_consultant', byd, [byd]),
     user('finance', 'finance', other, [other]), user('group', 'manager', hyundai, [hyundai, byd, kia, chery]),
-    user('kia', 'manager', kia, [kia]), user('chery', 'manager', chery, [chery])], [byd, hyundai, kia, chery, other]);
+    user('kia', 'manager', kia, [kia]), user('chery', 'manager', chery, [chery, lepas]),
+    user('lepas', 'manager', lepas, [lepas, chery])], [byd, hyundai, kia, chery, lepas, other]);
   for (const name of ['today', 'dp', 'pulse']) {
     assert.equal(jobs.filter(job => job.name === name && job.req.query.rooftop === 'South Morang Cluster' && job.req.user.allowedSites.length === 2).length, 1);
     assert.ok(jobs.some(job => job.name === name && job.req.query.rooftop === other && job.req.user.role === 'super_admin'));
@@ -107,7 +108,8 @@ test('warm-up plans cover the dealership directory, coalesce manager grants, and
   const locations = id => [...new Set(jobs.filter(job => job.req.user.id === id).map(job => job.req.query.rooftop))];
   assert.deepEqual(locations('group'), ['South Morang Cluster', byd, hyundai, kia, chery]);
   assert.deepEqual(locations('kia'), [kia]);
-  assert.deepEqual(locations('chery'), [chery]);
+  assert.deepEqual(locations('chery'), ['South Morang Lepas / Chery Cluster', chery, lepas]);
+  assert.equal(jobs.filter(job => job.req.user.id === 'chery' && job.req.query.rooftop === 'South Morang Lepas / Chery Cluster' && job.viewers === 2).length, 3);
   assert.ok(jobs.every(job => job.req.user.role === 'super_admin' || job.req.query.rooftop !== other));
   assert.ok(jobs.every(job => job.req.user.role !== 'finance'));
 });
