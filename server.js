@@ -61,9 +61,12 @@ async function database(envKey, lane = 'application') {
     const uri = process.env[envKey];
     if (!uri) throw new Error(`${envKey} is not configured`);
     const reportPool = lane === 'dashboard' || lane === 'dashboard-personal';
+    const authPool = lane === 'auth';
     const client = new MongoClient(uri, {
-      maxPoolSize: lane === 'auth' ? 6 : reportPool ? 32 : lane === 'connex' ? 4 : ['imports', 'insights'].includes(lane) ? 2 : process.env.VERCEL ? 5 : 20,
-      maxIdleTimeMS: 60000, waitQueueTimeoutMS: reportPool ? 12000 : 5000, serverSelectionTimeoutMS: 5000, connectTimeoutMS: 10000,
+      maxPoolSize: authPool ? 24 : reportPool ? 32 : lane === 'connex' ? 4 : ['imports', 'insights'].includes(lane) ? 2 : process.env.VERCEL ? 5 : 20,
+      ...(authPool && !process.env.VERCEL ? { minPoolSize: 4, maxConnecting: 8 } : {}),
+      maxIdleTimeMS: 60000, waitQueueTimeoutMS: reportPool ? 12000 : authPool ? 8000 : 5000,
+      serverSelectionTimeoutMS: 5000, connectTimeoutMS: 10000,
       compressors: ['zlib'], zlibCompressionLevel: 3,
     });
     clients.add(client);
@@ -145,6 +148,8 @@ app.use((req, res, next) => {
 
 const getFlwupDb = async (req) => { const db = await resolveDatabase('MONGODB_URI_FLWUP'); return req ? scopedDatabase(db, req.user, req.query.rooftop) : db; };
 const getBooranDb = async (req) => { const db = await resolveDatabase('MONGODB_URI_BOORAN'); return req ? scopedDatabase(db, req.user, req.query.rooftop) : db; };
+const getAuthDb = () => resolveDatabase('MONGODB_URI_FLWUP', 'auth');
+app.locals.warmAuthentication = () => getAuthDb().then(db => db.command({ ping: 1 }));
 const reportingDb = (envKey, lane = 'dashboard') => async req => {
   const db = await resolveDatabase(envKey, lane);
   return req ? scopedDatabase(db, req.user, req.query.rooftop) : db;
@@ -217,7 +222,7 @@ const sweepLeadAlerts = async () => checkAgedLeads(await getFlwupDb());
 installNexgate(router, nextgate, sweepLeadAlerts);
 installExternalWebhook(router, getFlwupDb);
 installInboundEmailWebhook(router, getFlwupDb);
-installAuth(router, () => resolveDatabase('MONGODB_URI_FLWUP', 'auth'));
+installAuth(router, getAuthDb);
 installStaffAdmin(router, getFlwupDb, getBooranDb);
 require('./lib/department-deliveries').installDepartmentDeliveries(router, getFlwupDb);
 installAllocation(router, getFlwupDb);
@@ -1006,6 +1011,7 @@ if (!process.env.VERCEL) {
     const server = app.listen(port, host, () => {
       console.log(`Booran Sales Floor API listening on ${host}:${port}`);
       if (process.env.NODE_ENV === 'production') {
+        void app.locals.warmAuthentication().catch(() => console.warn('Authentication database preconnect unavailable.'));
         void app.locals.warmDashboards();
         interval(app.locals.warmDashboards, 1000);
       }
