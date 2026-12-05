@@ -100,3 +100,15 @@ test('precompute backs off a failed cold scope while live requests can still fet
   assert.equal(await cache.read('cold', () => 'unnecessary retry', 'warm-personal'), undefined);
   assert.equal(await cache.read('cold', () => 'fresh summary', 'snapshot'), 'fresh summary');
 });
+
+test('a waiting summary recovers in the live pool when a background connection cannot be checked out', async () => {
+  const cache = createDashboardCache({ refreshAfter: 20000, liveAge: 5000 });
+  let rejectWarm;
+  const warm = cache.read('cold', () => new Promise((_, reject) => { rejectWarm = reject; }), 'warm-dp');
+  const failure = assert.rejects(warm, /database queue/);
+  const requested = cache.read('cold', () => 'fresh live summary', 'snapshot');
+  await Promise.resolve();
+  rejectWarm(Object.assign(Error('database queue'), { name: 'MongoWaitQueueTimeoutError' }));
+  await failure;
+  assert.equal(await requested, 'fresh live summary');
+});

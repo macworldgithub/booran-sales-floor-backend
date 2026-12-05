@@ -60,7 +60,7 @@ async function database(envKey, lane = 'application') {
   if (!connections.has(key)) {
     const uri = process.env[envKey];
     if (!uri) throw new Error(`${envKey} is not configured`);
-    const reportPool = lane === 'dashboard' || lane === 'dashboard-personal';
+    const reportPool = lane === 'dashboard' || lane === 'dashboard-personal' || lane === 'dashboard-live';
     const authPool = lane === 'auth';
     const client = new MongoClient(uri, {
       maxPoolSize: authPool ? 24 : reportPool ? 32 : lane === 'connex' ? 4 : ['imports', 'insights'].includes(lane) ? 2 : process.env.VERCEL ? 5 : 20,
@@ -154,6 +154,8 @@ const reportingDb = (envKey, lane = 'dashboard') => async req => {
   const db = await resolveDatabase(envKey, lane);
   return req ? scopedDatabase(db, req.user, req.query.rooftop) : db;
 };
+const liveReportingCrm = reportingDb('MONGODB_URI_FLWUP', 'dashboard-live');
+const liveReportingInventory = reportingDb('MONGODB_URI_BOORAN', 'dashboard-live');
 const getWarrantyDb = async () => {
   if (process.env.MONGODB_URI_WARRANTY) return resolveDatabase('MONGODB_URI_WARRANTY');
   const flwup = await resolveDatabase('MONGODB_URI_FLWUP');
@@ -233,15 +235,16 @@ installCustomerProfile(router, getFlwupDb, getBooranDb);
 require('./lib/virtualyard-source').installVirtualyardSource(router, getFlwupDb);
 installVirtualyardCsvImport(router, getFlwupDb);
 installPulse(router, getFlwupDb);
-require('./lib/dp/routes').installDpDashboard(router, getFlwupDb, getBooranDb, getWarrantyDb);
-installCrmReport(router, getFlwupDb);
+require('./lib/dp/routes').installDpDashboard(router, getFlwupDb, getBooranDb, getWarrantyDb,
+  { crm: liveReportingCrm, inventory: liveReportingInventory });
+installCrmReport(router, getFlwupDb, liveReportingCrm);
 installLeadProcess(router, getFlwupDb, sms);
 installLostLeadSms(router, getFlwupDb, sms);
 installLeadSourceSettings(router, getFlwupDb);
 require('./lib/crm-updates').installCrmUpdates(router, getFlwupDb);
 require('./lib/video-library').installVideoLibrary(router, getFlwupDb);
 installDailyOversight(router, getFlwupDb);
-installDailyTraffic(router, getFlwupDb);
+installDailyTraffic(router, liveReportingCrm);
 installExternalLeads(router, getFlwupDb);
 installSalesWorkflows(router, getFlwupDb, getBooranDb, storage);
 installDealerSocketDms(router, getFlwupDb, dealerSocketDms);
