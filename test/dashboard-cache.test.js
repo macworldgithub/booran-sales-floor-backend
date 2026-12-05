@@ -91,3 +91,12 @@ test('warm-up plans cover the dealership directory, coalesce manager grants, and
   assert.ok(jobs.every(job => job.req.user.role === 'super_admin' || job.req.query.rooftop !== other));
   assert.ok(jobs.every(job => job.req.user.role !== 'finance'));
 });
+
+test('precompute backs off a failed cold scope while live requests can still fetch it', async () => {
+  let now = 0;
+  const cache = createDashboardCache({ refreshAfter: 20000, liveAge: 5000, clock: () => now });
+  await assert.rejects(cache.read('cold', () => { throw new Error('unavailable'); }, 'warm-personal'), /unavailable/);
+  now = 2000;
+  assert.equal(await cache.read('cold', () => 'unnecessary retry', 'warm-personal'), undefined);
+  assert.equal(await cache.read('cold', () => 'fresh summary', 'snapshot'), 'fresh summary');
+});

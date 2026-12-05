@@ -60,9 +60,10 @@ async function database(envKey, lane = 'application') {
   if (!connections.has(key)) {
     const uri = process.env[envKey];
     if (!uri) throw new Error(`${envKey} is not configured`);
+    const reportPool = lane === 'dashboard' || lane === 'dashboard-personal';
     const client = new MongoClient(uri, {
-      maxPoolSize: lane === 'auth' ? 6 : lane === 'dashboard' ? 30 : lane === 'connex' ? 4 : ['imports', 'insights'].includes(lane) ? 2 : process.env.VERCEL ? 5 : 20,
-      maxIdleTimeMS: 60000, waitQueueTimeoutMS: 5000, serverSelectionTimeoutMS: 5000, connectTimeoutMS: 10000,
+      maxPoolSize: lane === 'auth' ? 6 : reportPool ? 32 : lane === 'connex' ? 4 : ['imports', 'insights'].includes(lane) ? 2 : process.env.VERCEL ? 5 : 20,
+      maxIdleTimeMS: 60000, waitQueueTimeoutMS: reportPool ? 12000 : 5000, serverSelectionTimeoutMS: 5000, connectTimeoutMS: 10000,
       compressors: ['zlib'], zlibCompressionLevel: 3,
     });
     clients.add(client);
