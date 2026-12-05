@@ -50,3 +50,20 @@ test('report summaries are isolated by account, site, and permissions', async ()
   }
   assert.equal(await cache.read(original, () => 'unused', 'snapshot'), 'private group report');
 });
+
+test('proactive refresh keeps a summary available when a report takes longer than its freshness target', async () => {
+  let now = 0;
+  const cache = createDashboardCache({ refreshAfter: 5000, maxAge: 15000, staleGrace: 105000, liveAge: 5000, clock: () => now });
+  let finish;
+  const warm = cache.read('today', () => new Promise(resolve => { finish = resolve; }), 'warm');
+  await Promise.resolve();
+  now = 18000;
+  finish('prepared summary');
+  await warm;
+  const refresh = () => new Promise(resolve => { finish = resolve; });
+  assert.equal(await cache.read('today', refresh, 'snapshot'), 'prepared summary');
+  now = 34000;
+  assert.equal(await cache.read('today', refresh, 'snapshot'), 'prepared summary');
+  finish('refreshed summary');
+  assert.equal(await cache.read('today', () => 'wrong summary'), 'refreshed summary');
+});

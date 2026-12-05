@@ -79,7 +79,7 @@ async function database(envKey, lane = 'application') {
 function createApp({ database: resolveDatabase = database, sms = mobileMessage, storage: providedStorage, nexgate, connex, quotePdf, dealerSocketDms } = {}) {
 const app = express();
 app.use((req,res,next)=>{
-  res.on('finish',()=>{if(res.statusCode<300 && !['GET','HEAD','OPTIONS'].includes(req.method)){require('./lib/crm-report').caches.invalidate();require('./lib/daily-traffic').trafficCache.invalidate();require('./lib/dp/report').cache.invalidate();}});
+  res.on('finish',()=>{if(res.statusCode<300 && !['GET','HEAD','OPTIONS'].includes(req.method) && !/^\/(?:api\/)?auth(?:\/|$)/.test(req.path)){require('./lib/crm-report').caches.invalidate();require('./lib/daily-traffic').trafficCache.invalidate();require('./lib/dp/report').cache.invalidate();}});
   next();
 });
 const inventoryInsights = createInventoryInsightsService(resolveDatabase);
@@ -147,6 +147,10 @@ const getWarrantyDb = async () => {
   const flwup = await resolveDatabase('MONGODB_URI_FLWUP');
   return flwup.client ? flwup.client.db('booran_warranty') : flwup;
 };
+app.locals.warmDashboards = require('./lib/dashboard-warmer').createDashboardWarmer({
+  database: getFlwupDb, inventory: getBooranDb, warranty: getWarrantyDb,
+  email: process.env.DASHBOARD_WARM_EMAIL, rooftop: process.env.DASHBOARD_WARM_ROOFTOP,
+});
 const stockDeals = async (req, key) => {
   if (req.user.role === 'contractor' || Array.isArray(key) && !key.length) return [];
   // Stock availability is dealership-wide, even when the associated customer
@@ -992,6 +996,10 @@ if (!process.env.VERCEL) {
     const interval = (work, delay) => timers.push(setInterval(work, delay).unref());
     const server = app.listen(port, host, () => {
       console.log(`Booran Sales Floor API listening on ${host}:${port}`);
+      if (app.locals.warmDashboards) {
+        void app.locals.warmDashboards();
+        interval(app.locals.warmDashboards, 5000);
+      }
       const checkTradeIns = () => app.locals.tradeIns.sweep().catch(() => console.warn('Trade-in automation check unavailable.'));
       void checkTradeIns(); interval(checkTradeIns, 60000);
       const checkTradeEvidence = () => app.locals.tradeEvidence.sweep().catch(() => console.warn('Trade evidence check unavailable.'));
