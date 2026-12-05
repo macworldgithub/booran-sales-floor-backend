@@ -1296,6 +1296,7 @@ test('allocation alerts are private, readable once, and refreshed by genuine rea
 });
 
 test('Nextgate records the first Sales Floor receipt without replacing original enquiry time or backfilling older leads', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-05T00:00:00Z') });
   const { request, records } = await api(t);
   const { importCustomers } = require('../lib/nexgate-sync');
   const seller = require('../lib/nexgate-client').DEALERSHIPS.find(([name]) => name === 'South Morang Hyundai')[1];
@@ -1326,7 +1327,7 @@ test('Nextgate records the first Sales Floor receipt without replacing original 
   assert.equal((await read()).body.data.sales_floor_received_at, undefined);
 });
 
-test('imported Nextgate and DealerSocket identities attach once; conflicting identities request manager review', async () => {
+test('DealerSocket imports still attach once to matching Nextgate leads and send conflicts to manager review', async () => {
   const {createUniqueLead,refreshSourceAlias}=require('../lib/lead-identity'),records={},db=fixtureDb(records),primary={_id:new ObjectId(),dealership_name:'South Morang Hyundai',source:'Nexgate',customer_name:'Alex Example',customer_phone:'0412345678',customer_email:'alex@example.test',status:'following_up',owner_id:'salesperson',created_at:'2026-01-01T00:00:00Z'};
   records.leads=[primary];const incoming={...primary,_id:new ObjectId(),source:'DealerSocket',deal_id:'socket-fixture',customer_phone:'+61412345678',notes:'Source details'};
   let result=await createUniqueLead(db,incoming,{name:'Fixture importer'},true);assert.equal(result.attached,true);assert.equal(records.leads.length,1);assert.equal(result.lead.owner_id,'salesperson');assert.equal(result.lead.source_refs[0].source,'DealerSocket');
@@ -3284,6 +3285,96 @@ test('HTTP retires new holds and still releases the exact legacy hold', async (t
   assert.equal(records.vehicles[0].status, 'Soft Hold');
   assert.equal((await release('S1')).status, 200);
   assert.equal((await release('S1')).status, 409);
+});
+
+test('distinct Nextgate enquiries are new leads with one manager merge suggestion', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-05T00:00:00Z') });
+  const secret = 'nextgate-test-secret-00000001';
+  const previous = process.env.NEXGATE_WEBHOOK_SECRET;
+  process.env.NEXGATE_WEBHOOK_SECRET = secret;
+  t.after(() => { if (previous === undefined) delete process.env.NEXGATE_WEBHOOK_SECRET; else process.env.NEXGATE_WEBHOOK_SECRET = previous; });
+  const { request, records } = await api(t);
+  const site = 'South Morang Hyundai';
+  const [, sellerIdentifier] = require('../lib/nexgate-client').DEALERSHIPS.find(([name]) => name === site);
+  const old = { _id: new ObjectId(), source: 'Nextgate', dealership_name: site,
+    customer_name: 'Returning Customer', customer_phone: '0412345678', customer_email: 'returning@example.test',
+    vehicle_make: 'Hyundai', vehicle_model: 'Santa Fe', owner_name: 'Existing assignee',
+    status: 'following_up', created_at: '2026-07-18T04:07:42Z' };
+  const emailMatch = { ...old, _id: new ObjectId(), customer_name: 'Possible match', customer_phone: '0498765432',
+    customer_email: '', alternate_emails: ['returning@example.test'] };
+  const foreign = { ...old, _id: new ObjectId(), dealership_name: 'South Morang Kia' };
+  records.leads.push(old, emailMatch, foreign);
+  const event = { sellerIdentifier, customer: { id: 'returning-customer', firstName: 'Returning', lastName: 'Customer',
+    mobilePhone: '0412 345 678', email: 'RETURNING@example.test' },
+    lead: { id: 'cx9-enquiry', leadCreatedDate: '2026-12-04T21:37:00Z', leadSource: 'carsales', stage: 'Contacted',
+      item: { make: 'Mazda', model: 'CX-9', stockNumber: 'EXAMPLE-CX9' } } };
+  const send = (data = event) => request('/integrations/nexgate/leads', { method: 'POST',
+    headers: { authorization: 'Bearer ' + secret, cookie: '' }, body: JSON.stringify(data) });
+  assert.equal((await send()).body.data.inserted, 1);
+  assert.equal((await send()).body.data.inserted, 0);
+  const queue = await request('/leads?rooftop=South+Morang+Hyundai&status=new_lead&assignment=unassigned');
+  assert.equal(queue.body.pagination.total, 1);
+  const incoming = queue.body.data[0];
+  assert.equal(incoming.status, 'new_lead');
+  assert.equal(incoming.vehicle, 'Mazda CX-9');
+  assert.equal(incoming.source_stage, 'Contacted');
+  assert.equal(incoming.stock_number, 'EXAMPLE-CX9');
+  assert.equal(old.vehicle_model, 'Santa Fe');
+  assert.equal(old.status, 'following_up');
+  assert.equal(old.source_refs, undefined);
+
+  const reviews = await request('/merge-requests?rooftop=South+Morang+Hyundai');
+  assert.equal(reviews.body.pagination.total, 1);
+  const [review] = reviews.body.data;
+  assert.equal(review.requestedName, 'Nextgate');
+  assert.equal(review.incomingIsSaved, true);
+  assert.equal(review.incoming._id, incoming._id);
+  assert.equal(review.incomingSurvivorId, incoming._id);
+  assert.deepEqual(review.candidates.map(row => row._id), [String(old._id), String(emailMatch._id)]);
+  const resolve = await request('/merge-requests/' + review.id + '/resolve', { method: 'POST', body: JSON.stringify({
+    primaryId: incoming._id, candidateId: String(old._id), keepIncoming: true, confirmed: true,
+    expectedUpdatedAt: review.updatedAt, reviewVersion: review.reviewVersion,
+  }) });
+  assert.equal(resolve.status, 200, resolve.body.error);
+  assert.equal(resolve.body.data._id, incoming._id);
+  assert.equal(old.merged_into, incoming._id);
+  assert.equal((await send()).body.data.inserted, 0);
+  assert.equal((await request('/merge-requests')).body.pagination.total, 0);
+
+  const later = { ...event, lead: { ...event.lead, id: 'second-distinct-enquiry' } };
+  assert.equal((await send(later)).body.data.inserted, 1);
+  const [nextReview] = (await request('/merge-requests')).body.data;
+  const merged = await request('/leads/' + nextReview.incoming._id + '/merge', { method: 'POST',
+    body: JSON.stringify({ duplicateId: incoming._id, confirmSameCustomer: true }) });
+  assert.equal(merged.status, 200, merged.body.error);
+  assert.equal((await request('/merge-requests')).body.pagination.total, 0);
+  assert.equal((await send(later)).body.data.inserted, 0);
+
+});
+
+test('overnight SMHY Nextgate enquiries and merge suggestions release together', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-04T07:15:00Z') });
+  const { request, records } = await api(t);
+  records.sessions[0].expiresAt = new Date('2026-12-05T03:00:00Z');
+  const site = 'South Morang Hyundai';
+  const [, seller] = require('../lib/nexgate-client').DEALERSHIPS.find(([name]) => name === site);
+  records.leads.push({ _id: new ObjectId(), source: 'Website', dealership_name: site, status: 'sold',
+    customer_name: 'Example Customer', customer_email: 'match@example.test', created_at: '2026-07-18T00:10:00Z' });
+  const { importCustomers } = require('../lib/nexgate-sync');
+  const imported = await importCustomers(fixtureDb(records), seller, [{
+    id: 'email-match', firstName: 'Example', lastName: 'Customer', email: 'MATCH@example.test',
+    lead: { id: 'held-new-enquiry', leadCreatedDate: '2026-12-04T07:14:00Z', stage: 'New' },
+  }]);
+  assert.equal(imported.inserted, 1);
+  const path = '/leads?rooftop=South+Morang+Hyundai&status=new_lead&assignment=unassigned';
+  const suggestions = '/merge-requests?rooftop=South+Morang+Hyundai';
+  const hidden = '/merge-requests/' + records.lead_merge_requests[0]._id + '/status?primaryId=' + records.leads[3]._id;
+  assert.equal((await request(path)).body.pagination.total, 0);
+  assert.equal((await request(suggestions)).body.pagination.total, 0);
+  assert.equal((await request(hidden)).status, 404);
+  t.mock.timers.setTime(Date.parse('2026-12-04T13:01:00Z'));
+  assert.equal((await request(path)).body.pagination.total, 1);
+  assert.equal((await request(suggestions)).body.data[0].incomingIsSaved, true);
 });
 
 test('Nextgate events populate the scoped queue immediately, and replay preserves an allocation', async (t) => {
