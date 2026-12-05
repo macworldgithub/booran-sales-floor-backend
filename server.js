@@ -764,13 +764,15 @@ router.post('/inventory/sync-csv', async (req, res) => {
 router.post('/leads/sync-flwup', async (req, res) => {
   if (req.user.role !== 'super_admin') return res.status(403).json({ success: false, error: 'Super admin access is required.' });
   try {
-    const db = await getFlwupDb(req);
+    const db = await getFlwupDb();
     const { syncFlwupLeads } = require('./lib/flwup-sync');
     const result = await syncFlwupLeads(db, {
       forcedToken: req.body?.token,
       rooftopId: req.body?.rooftop_id,
     });
-    res.json({ success: true, message: 'FLWUP leads synchronized successfully.', data: result });
+    const message = result.busy ? 'FLWUP sync is already running.'
+      : result.success ? 'FLWUP leads synchronized.' : 'One or more FLWUP feeds could not be synchronized.';
+    res.status(result.success ? 200 : 502).json({ success: result.success, message, data: result });
   } catch (error) {
     console.error('FLWUP sync error:', error);
     res.status(500).json({ success: false, error: error.message || 'Failed to synchronize FLWUP leads.' });

@@ -1,0 +1,20 @@
+[Unit]
+Description=Booran FLWUP lead sync
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=booran
+Group=booran
+WorkingDirectory=/var/www/booran/current/backend
+Environment=NODE_ENV=production
+LoadCredential=flwup.json:/var/www/booran/shared/flwup-sync.json
+UMask=0077
+Nice=5
+TimeoutStartSec=50min
+ExecStart=/opt/booran-node22/bin/node scripts/sync-flwup.js
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true

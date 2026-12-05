@@ -39,6 +39,23 @@ Use `deploy.sh --prepare-only` to build without switching PM2, then `deploy.sh -
 
 Check the four HTTPS hosts after activation. For each API hostname request `/api/health`. For each web hostname request `/` and `/api/health`. Use the native app repo separately for Android and iOS releases.
 
+### Hourly FLWUP sync on the VPS
+
+The `booran-flwup-sync.timer` runs the server-side importer at the start of
+each hour. Install the service and timer from `deploy/` and enable the timer
+with `systemctl enable --now booran-flwup-sync.timer`. Systemd supplies the
+FLWUP login to the job from `/var/www/booran/shared/flwup-sync.json` using
+`LoadCredential`. Provision a root-owned file with mode 0600 containing
+the `email` and `password` keys. The job uses the production CRM connection
+from the backend environment and keeps FLWUP tokens in process memory.
+
+The importer checks the account's rooftop directory and verifies dashboard
+IDs against the dealership-tagged lead feed before syncing each rooftop.
+The same deal ID never imports twice across rooftops. Existing contact
+matches use the CRM link and merge review workflow. Missing grants are
+listed as skipped. Use `journalctl -u booran-flwup-sync.service` or the CRM
+feed logs for the per-dealership counts.
+
 ## Nextgate lead queue
 
 The Nextgate export CLI and backend share one Carsales client. The South Morang Kia new and used feeds map to South Morang Kia, the Hyundai new and used feeds map to South Morang Hyundai, and the Chery feed maps to Chery South Morang. Each upstream enquiry has a stable key based on its seller and lead ID. Reconciliation updates source details while retaining Sales Floor assignments, notes and edited customer details.
