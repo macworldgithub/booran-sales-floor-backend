@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { createDashboardCache, dashboardScope } = require('../lib/dashboard-cache');
+const { createDashboardCache, dashboardScope, dashboardViewKey, dashboardWasViewed,
+  dashboardAudienceKey, dashboardAudienceIsActive, noteDashboardView } = require('../lib/dashboard-cache');
 const { dashboardJobs } = require('../lib/dashboard-warmer');
 
 test('a warm summary returns immediately while one shared refresh runs, and expired reads await it', async () => {
@@ -90,6 +91,27 @@ test('warm-up plans cover the dealership directory, coalesce manager grants, and
   assert.deepEqual(jobs.filter(job => job.req.user.id === 'sales').map(job => [job.name, job.req.query.rooftop]), [['today', byd], ['pulse', byd]]);
   assert.ok(jobs.every(job => job.req.user.role === 'super_admin' || job.req.query.rooftop !== other));
   assert.ok(jobs.every(job => job.req.user.role !== 'finance'));
+});
+
+test('viewing one dealership prioritizes other reports within the same access scope', () => {
+  const byd = 'BYD South Morang', hyundai = 'South Morang Hyundai';
+  const manager = { _id: 'manager', name: 'Manager', email: 'manager@example.invalid', role: 'manager',
+    site: byd, allowedSites: [byd, hyundai] };
+  const jobs = dashboardJobs([manager], [byd, hyundai], 123);
+  const viewed = jobs.find(job => job.name === 'today' && job.req.query.rooftop === byd);
+  const sibling = jobs.find(job => job.name === 'pulse' && job.req.query.rooftop === hyundai);
+  noteDashboardView(viewed.name, viewed.req, 'BYD South Morang');
+  const now = Date.now();
+  assert.equal(dashboardWasViewed(dashboardViewKey(viewed.name, viewed.req, 'BYD South Morang'), now), true);
+  assert.equal(dashboardWasViewed(sibling.key, now), false);
+  assert.equal(dashboardAudienceIsActive(sibling.audienceKey, now), true);
+  assert.equal(dashboardAudienceIsActive(sibling.audienceKey, now + 120000), false);
+  assert.notEqual(dashboardAudienceKey({ ...sibling.req, dashboardNamespace: 124 }), sibling.audienceKey);
+  assert.notEqual(dashboardAudienceKey({ ...sibling.req, user: { ...viewed.req.user, allowedSites: [byd] } }), sibling.audienceKey);
+
+  const sales = { ...viewed.req.user, role: 'sales_consultant' };
+  assert.notEqual(dashboardAudienceKey({ ...viewed.req, user: sales }),
+    dashboardAudienceKey({ ...viewed.req, user: { ...sales, id: 'another-rep' } }));
 });
 
 test('precompute backs off a failed cold scope while live requests can still fetch it', async () => {
