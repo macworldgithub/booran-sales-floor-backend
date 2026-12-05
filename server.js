@@ -61,7 +61,7 @@ async function database(envKey, lane = 'application') {
     const uri = process.env[envKey];
     if (!uri) throw new Error(`${envKey} is not configured`);
     const client = new MongoClient(uri, {
-      maxPoolSize: lane === 'auth' ? 6 : lane === 'connex' ? 4 : ['imports', 'insights'].includes(lane) ? 2 : process.env.VERCEL ? 5 : 20,
+      maxPoolSize: lane === 'auth' ? 6 : lane === 'dashboard' ? 30 : lane === 'connex' ? 4 : ['imports', 'insights'].includes(lane) ? 2 : process.env.VERCEL ? 5 : 20,
       maxIdleTimeMS: 60000, waitQueueTimeoutMS: 5000, serverSelectionTimeoutMS: 5000, connectTimeoutMS: 10000,
       compressors: ['zlib'], zlibCompressionLevel: 3,
     });
@@ -144,8 +144,8 @@ app.use((req, res, next) => {
 
 const getFlwupDb = async (req) => { const db = await resolveDatabase('MONGODB_URI_FLWUP'); return req ? scopedDatabase(db, req.user, req.query.rooftop) : db; };
 const getBooranDb = async (req) => { const db = await resolveDatabase('MONGODB_URI_BOORAN'); return req ? scopedDatabase(db, req.user, req.query.rooftop) : db; };
-const reportingDb = envKey => async req => {
-  const db = await resolveDatabase(envKey, 'dashboard');
+const reportingDb = (envKey, lane = 'dashboard') => async req => {
+  const db = await resolveDatabase(envKey, lane);
   return req ? scopedDatabase(db, req.user, req.query.rooftop) : db;
 };
 const getWarrantyDb = async () => {
@@ -156,6 +156,7 @@ const getWarrantyDb = async () => {
 app.locals.warmDashboards = require('./lib/dashboard-warmer').createDashboardWarmer({
   database: getFlwupDb, inventory: getBooranDb, warranty: getWarrantyDb,
   reporting: reportingDb('MONGODB_URI_FLWUP'), reportingInventory: reportingDb('MONGODB_URI_BOORAN'),
+  personalReporting: reportingDb('MONGODB_URI_FLWUP', 'dashboard-personal'),
   dashboardNamespace: app.locals.dashboardNamespace,
 });
 const stockDeals = async (req, key) => {

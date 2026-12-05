@@ -64,15 +64,15 @@ test('a background report keeps a recent summary available and rejects results o
   now = 18000;
   finish({ summary: 'prepared', customerRows: ['private drilldown'] });
   await warm;
-  now = 59000;
+  now = 54000;
   const refresh = () => new Promise(resolve => { finish = resolve; });
   assert.deepEqual(await cache.read('today', refresh, 'snapshot'), { summary: 'prepared' });
-  now = 60000;
+  now = 55000;
   let settled = false;
   const pending = cache.read('today', refresh, 'snapshot').finally(() => { settled = true; });
   await Promise.resolve();
   assert.equal(settled, false);
-  now = 119000;
+  now = 109000;
   finish({ summary: 'expired mid-refresh' });
   await assert.rejects(pending, { status: 503 });
 });
