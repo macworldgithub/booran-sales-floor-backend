@@ -53,13 +53,14 @@ The job uses the production CRM connection from the backend environment
 and keeps FLWUP tokens in process memory.
 
 The importer verifies group account dashboard IDs against the
-dealership-tagged lead feed. When configured, the dedicated Chery account
-supplies the Chery South Morang leads and its dashboard profile must match
-that dealership. Group-only configurations use the group feed for Chery.
-The same deal ID never imports twice across rooftops. Existing contact
-matches use the CRM link and merge review workflow. Missing grants are
-listed as skipped. Use `journalctl -u booran-flwup-sync.service` or the CRM
-feed logs for the per-dealership counts.
+dealership-tagged lead feed. The dedicated Chery account must identify
+itself as Chery South Morang. The importer combines both verified Chery
+feeds by deal ID, using the more recent upstream activity for overlapping
+deals and preferring the dedicated account when timestamps match. A failed
+Chery account is reported in the feed log and verified data from the other
+account can still sync. Existing contact matches use the CRM link and merge
+review workflow. Use `journalctl -u booran-flwup-sync.service` or the CRM
+feed logs for the per-account Chery counts, shared IDs, and dealership totals.
 
 ## Nextgate lead queue
 
