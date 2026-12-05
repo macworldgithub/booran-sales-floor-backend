@@ -46,11 +46,16 @@ each hour. Install the service and timer from `deploy/` and enable the timer
 with `systemctl enable --now booran-flwup-sync.timer`. Systemd supplies the
 FLWUP login to the job from `/var/www/booran/shared/flwup-sync.json` using
 `LoadCredential`. Provision a root-owned file with mode 0600 containing
-the `email` and `password` keys. The job uses the production CRM connection
-from the backend environment and keeps FLWUP tokens in process memory.
+the group account's `email` and `password` keys and a `chery` object with
+its own `email` and `password` keys. Local CLI runs can configure the Chery
+account through `FLWUP_EMAIL_NEW_SITE` and `FLWUP_PASSWORD_NEW_SITE`.
+The job uses the production CRM connection from the backend environment
+and keeps FLWUP tokens in process memory.
 
-The importer checks the account's rooftop directory and verifies dashboard
-IDs against the dealership-tagged lead feed before syncing each rooftop.
+The importer verifies group account dashboard IDs against the
+dealership-tagged lead feed. When configured, the dedicated Chery account
+supplies the Chery South Morang leads and its dashboard profile must match
+that dealership. Group-only configurations use the group feed for Chery.
 The same deal ID never imports twice across rooftops. Existing contact
 matches use the CRM link and merge review workflow. Missing grants are
 listed as skipped. Use `journalctl -u booran-flwup-sync.service` or the CRM
