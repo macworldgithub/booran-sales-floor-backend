@@ -79,7 +79,7 @@ async function database(envKey, lane = 'application') {
 function createApp({ database: resolveDatabase = database, sms = mobileMessage, storage: providedStorage, nexgate, connex, quotePdf, dealerSocketDms } = {}) {
 const app = express();
 app.use((req,res,next)=>{
-  res.on('finish',()=>{if(res.statusCode<300 && !['GET','HEAD','OPTIONS'].includes(req.method)){require('./lib/crm-report').caches.clear();require('./lib/daily-traffic').trafficCache.clear();require('./lib/dp/report').cache.clear();}});
+  res.on('finish',()=>{if(res.statusCode<300 && !['GET','HEAD','OPTIONS'].includes(req.method)){require('./lib/crm-report').caches.invalidate();require('./lib/daily-traffic').trafficCache.invalidate();require('./lib/dp/report').cache.invalidate();}});
   next();
 });
 const inventoryInsights = createInventoryInsightsService(resolveDatabase);
@@ -1006,7 +1006,7 @@ if (!process.env.VERCEL) {
         try {
           const [crm, inventory] = await Promise.all([getFlwupDb(), getBooranDb()]);
           await require('./lib/dp/snapshots').captureInventorySnapshot(crm, inventory);
-          require('./lib/dp/report').cache.clear();
+          require('./lib/dp/report').cache.invalidate();
         } catch { console.warn('Dealer Principal stock history capture unavailable.'); }
         finally { dpSnapshotRunning = false; }
       };
